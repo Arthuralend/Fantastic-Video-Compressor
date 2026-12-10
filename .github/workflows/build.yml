@@ -1,0 +1,31 @@
+name: Build Fantastic Video Compressor
+on:
+  push:
+  workflow_dispatch:
+  release:
+    types: [published]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build app
+        run: ./scripts/build_app.sh
+      - name: Package (zip + dmg)
+        run: |
+          ditto -c -k --keepParent "build/Fantastic Video Compressor.app" FantasticVideoCompressor.zip
+          mkdir dmg && cp -R "build/Fantastic Video Compressor.app" dmg/ && ln -s /Applications dmg/Applications
+          hdiutil create -volname "Fantastic Video Compressor" -srcfolder dmg -ov -format UDZO FantasticVideoCompressor.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FantasticVideoCompressor
+          path: |
+            FantasticVideoCompressor.dmg
+            FantasticVideoCompressor.zip
+      - name: Attach to release
+        if: github.event_name == 'release'
+        run: gh release upload "${{ github.event.release.tag_name }}" FantasticVideoCompressor.dmg FantasticVideoCompressor.zip --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
