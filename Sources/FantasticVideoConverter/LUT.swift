@@ -10,8 +10,12 @@ struct CubeLUT {
     static let maxSize = 64
 
     static func load(_ url: URL) throws -> CubeLUT {
-        let text = (try? String(contentsOf: url, encoding: .utf8))
-            ?? (try String(contentsOf: url, encoding: .isoLatin1))
+        let text: String
+        if let utf8 = try? String(contentsOf: url, encoding: .utf8) {
+            text = utf8
+        } else {
+            text = try String(contentsOf: url, encoding: .isoLatin1)
+        }
         return try parse(text)
     }
 
