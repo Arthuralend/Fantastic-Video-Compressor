@@ -2,9 +2,9 @@
 import PackageDescription
 
 let package = Package(
-    name: "FantasticVideoCompressor",
+    name: "FantasticVideoConverter",
     platforms: [.macOS(.v13)],
     targets: [
-        .executableTarget(name: "FantasticVideoCompressor", path: "Sources/FantasticVideoCompressor")
+        .executableTarget(name: "FantasticVideoConverter", path: "Sources/FantasticVideoConverter")
     ]
 )

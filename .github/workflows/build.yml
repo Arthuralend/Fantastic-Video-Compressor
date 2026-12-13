@@ -1,4 +1,4 @@
-name: Build Fantastic Video Compressor
+name: Build Fantastic Video Converter
 on:
   push:
   workflow_dispatch:
@@ -15,17 +15,17 @@ jobs:
         run: ./scripts/build_app.sh
       - name: Package (zip + dmg)
         run: |
-          ditto -c -k --keepParent "build/Fantastic Video Compressor.app" FantasticVideoCompressor.zip
-          mkdir dmg && cp -R "build/Fantastic Video Compressor.app" dmg/ && ln -s /Applications dmg/Applications
-          hdiutil create -volname "Fantastic Video Compressor" -srcfolder dmg -ov -format UDZO FantasticVideoCompressor.dmg
+          ditto -c -k --keepParent "build/Fantastic Video Converter.app" FantasticVideoConverter.zip
+          mkdir dmg && cp -R "build/Fantastic Video Converter.app" dmg/ && ln -s /Applications dmg/Applications
+          hdiutil create -volname "Fantastic Video Converter" -srcfolder dmg -ov -format UDZO FantasticVideoConverter.dmg
       - uses: actions/upload-artifact@v4
         with:
-          name: FantasticVideoCompressor
+          name: FantasticVideoConverter
           path: |
-            FantasticVideoCompressor.dmg
-            FantasticVideoCompressor.zip
+            FantasticVideoConverter.dmg
+            FantasticVideoConverter.zip
       - name: Attach to release
         if: github.event_name == 'release'
-        run: gh release upload "${{ github.event.release.tag_name }}" FantasticVideoCompressor.dmg FantasticVideoCompressor.zip --clobber
+        run: gh release upload "${{ github.event.release.tag_name }}" FantasticVideoConverter.dmg FantasticVideoConverter.zip --clobber
         env:
           GH_TOKEN: ${{ github.token }}

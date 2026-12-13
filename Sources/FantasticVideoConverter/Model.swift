@@ -4,7 +4,7 @@ import SwiftUI
 struct Item: Identifiable {
     enum Status {
         case waiting, working
-        case done(before: Int, after: Int)
+        case done(before: Int, after: Int, saved: URL?)
         case skipped(String)
         case failed(String)
     }
@@ -27,6 +27,15 @@ final class Processor: ObservableObject {
     }
 
     func add(_ urls: [URL]) {
+        // .cube files go to the LUT library, everything else is treated as video.
+        let luts = urls.filter(LUTFiles.isLUT)
+        if !luts.isEmpty {
+            let added = LUTStore.shared.importFiles(luts)
+            // A single dropped LUT is selected right away.
+            if added.count == 1 { UserDefaults.standard.set(added[0], forKey: Prefs.cLUTKey) }
+        }
+        let urls = urls.filter { !LUTFiles.isLUT($0) }
+        guard !urls.isEmpty else { return }
         Task {
             let files = await Task.detached { Compressor.collect(urls) }.value
             guard !files.isEmpty else { return }
@@ -55,9 +64,9 @@ final class Processor: ObservableObject {
                 Task { @MainActor in Processor.shared.setProgress(id, p) }
             }
             switch outcome {
-            case let .compressed(b, a):
-                savedBytes += b - a
-                set(item.id, .done(before: b, after: a))
+            case let .compressed(b, a, saved):
+                if saved == nil { savedBytes += b - a }
+                set(item.id, .done(before: b, after: a, saved: saved))
             case let .skipped(why):
                 set(item.id, .skipped(why))
             }

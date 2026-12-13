@@ -1,0 +1,165 @@
+import Foundation
+
+enum Prefs {
+    // Defaults follow HandBrake's "H.265 Apple VideoToolbox" presets: constant quality ~65, AAC 160 kbps.
+    static let vUseQualityKey = "videoUseQuality", vQualityKey = "videoQuality", vBitrateKey = "videoBitrate"
+    static let vMaxHeightKey = "videoMaxHeight", aAACKey = "audioAAC", aKbpsKey = "audioKbps"
+    static let vMetaKey = "videoKeepMetadata", outReplaceKey = "outputReplaceOriginal"
+    // Colour correction
+    static let cExposureKey = "colorExposure", cContrastKey = "colorContrast", cHighlightsKey = "colorHighlights"
+    static let cShadowsKey = "colorShadows", cSaturationKey = "colorSaturation", cVibranceKey = "colorVibrance"
+    static let cTemperatureKey = "colorTemperature", cTintKey = "colorTint"
+    static let cLUTKey = "colorLUT", cLUTIntensityKey = "colorLUTIntensity"
+
+    static let allKeys = [vUseQualityKey, vQualityKey, vBitrateKey, vMaxHeightKey, aAACKey, aKbpsKey, vMetaKey,
+                          outReplaceKey, cExposureKey, cContrastKey, cHighlightsKey, cShadowsKey, cSaturationKey,
+                          cVibranceKey, cTemperatureKey, cTintKey, cLUTKey, cLUTIntensityKey]
+
+    static func int(_ k: String, _ d: Int) -> Int {
+        UserDefaults.standard.object(forKey: k) == nil ? d : UserDefaults.standard.integer(forKey: k)
+    }
+    static func bool(_ k: String, _ d: Bool) -> Bool {
+        UserDefaults.standard.object(forKey: k) == nil ? d : UserDefaults.standard.bool(forKey: k)
+    }
+
+    static func double(_ k: String, _ d: Double) -> Double {
+        UserDefaults.standard.object(forKey: k) == nil ? d : UserDefaults.standard.double(forKey: k)
+    }
+
+    static var replaceOriginal: Bool { bool(outReplaceKey, true) }
+
+    static var color: ColorSettings {
+        ColorSettings(exposure: double(cExposureKey, 0), contrast: double(cContrastKey, 0),
+                      highlights: double(cHighlightsKey, 0), shadows: double(cShadowsKey, 0),
+                      saturation: double(cSaturationKey, 0), vibrance: double(cVibranceKey, 0),
+                      temperature: double(cTemperatureKey, 0), tint: double(cTintKey, 0),
+                      lutName: UserDefaults.standard.string(forKey: cLUTKey) ?? "",
+                      lutIntensity: double(cLUTIntensityKey, 100))
+    }
+
+    /// Settings from the previous app name (Fantastic Video Compressor) are carried over once.
+    static func migrateFromOldName() {
+        let std = UserDefaults.standard
+        guard !std.bool(forKey: "migratedFromCompressor") else { return }
+        std.set(true, forKey: "migratedFromCompressor")
+        guard let old = UserDefaults(suiteName: "com.arthuralend.FantasticVideoCompressor") else { return }
+        for k in allKeys where std.object(forKey: k) == nil {
+            if let v = old.object(forKey: k) { std.set(v, forKey: k) }
+        }
+    }
+
+    static var video: VideoSettings {
+        VideoSettings(useQuality: bool(vUseQualityKey, true),
+                      quality: int(vQualityKey, 65),
+                      bitrateKbps: int(vBitrateKey, 5000),
+                      maxHeight: int(vMaxHeightKey, 0),
+                      audioAAC: bool(aAACKey, true),
+                      audioKbps: int(aKbpsKey, 160),
+                      keepMetadata: bool(vMetaKey, true))
+    }
+}
+
+enum Outcome {
+    case compressed(before: Int, after: Int, saved: URL?)   // saved: new file when the original is kept
+    case skipped(String)
+}
+
+struct CompressError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+enum Compressor {
+    static let videoExtensions: Set<String> = ["mp4", "m4v", "mov"]
+
+    static func isVideo(_ url: URL) -> Bool { videoExtensions.contains(url.pathExtension.lowercased()) }
+
+    /// Re-encodes `url` to H.265 (with optional colour correction / LUT).
+    /// Replace mode: the original goes to the Trash and the new file takes its path.
+    /// Copy mode: the result is saved next to the original as "name_converted.ext".
+    static func process(_ url: URL,
+                        progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> Outcome {
+        guard isVideo(url) else { return .skipped("Unsupported format") }
+        let fm = FileManager.default
+        let attrs = try fm.attributesOfItem(atPath: url.path)
+        let before = (attrs[.size] as? Int) ?? 0
+        let color = Prefs.color
+        let grader = color.isNeutral ? nil : try ColorGrader(color)
+        let replace = Prefs.replaceOriginal
+        let folder = url.deletingLastPathComponent()
+        let folderWritable = fm.isWritableFile(atPath: folder.path)
+        if !replace && !folderWritable { throw CompressError(message: "Папка недоступна для записи") }
+
+        // Write next to the original (same volume) when possible: videos are big.
+        let dir = folderWritable ? folder : fm.temporaryDirectory
+        let tmp = dir
+            .appendingPathComponent(".FantasticVideoConverter-\(UUID().uuidString)")
+            .appendingPathExtension(url.pathExtension.lowercased())
+        defer { try? fm.removeItem(at: tmp) }
+
+        try await VideoCompressor.compress(src: url, dst: tmp, settings: Prefs.video, grader: grader, progress: progress)
+
+        let after = (try fm.attributesOfItem(atPath: tmp.path)[.size] as? Int) ?? 0
+        guard after > 0 else { throw CompressError(message: "Empty output") }
+        // Without colour changes a bigger file is pointless; with them the picture itself is the result.
+        if replace && grader == nil && after >= before { return .skipped("Already optimal") }
+
+        // Keep the original timestamps (created / modified) and permissions.
+        var keep: [FileAttributeKey: Any] = [:]
+        for k in [FileAttributeKey.modificationDate, .creationDate, .posixPermissions] {
+            if let v = attrs[k] { keep[k] = v }
+        }
+        try? fm.setAttributes(keep, ofItemAtPath: tmp.path)
+
+        if !replace {
+            let dst = uniqueURL(folder, url.deletingPathExtension().lastPathComponent + "_converted",
+                                url.pathExtension)
+            try fm.moveItem(at: tmp, to: dst)
+            try? fm.setAttributes(keep, ofItemAtPath: dst.path)
+            return .compressed(before: before, after: after, saved: dst)
+        }
+
+        var trashed: NSURL?
+        try fm.trashItem(at: url, resultingItemURL: &trashed)
+        do {
+            try fm.moveItem(at: tmp, to: url)
+        } catch {
+            if let t = trashed as URL? { try? fm.moveItem(at: t, to: url) } // roll back
+            throw error
+        }
+        try? fm.setAttributes(keep, ofItemAtPath: url.path)
+        return .compressed(before: before, after: after, saved: nil)
+    }
+
+    private static func uniqueURL(_ dir: URL, _ base: String, _ ext: String) -> URL {
+        var u = dir.appendingPathComponent(base).appendingPathExtension(ext)
+        var i = 2
+        while FileManager.default.fileExists(atPath: u.path) {
+            u = dir.appendingPathComponent("\(base) \(i)").appendingPathExtension(ext)
+            i += 1
+        }
+        return u
+    }
+
+    /// Expands dropped files/folders into video files (recursive, skips hidden files).
+    static func collect(_ urls: [URL]) -> [URL] {
+        var out: [URL] = []
+        let fm = FileManager.default
+        for u in urls {
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: u.path, isDirectory: &isDir) else { continue }
+            if isDir.boolValue {
+                let en = fm.enumerator(at: u, includingPropertiesForKeys: [.isRegularFileKey],
+                                       options: [.skipsHiddenFiles, .skipsPackageDescendants])
+                while let f = en?.nextObject() as? URL {
+                    if isVideo(f), (try? f.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true {
+                        out.append(f)
+                    }
+                }
+            } else if isVideo(u) {
+                out.append(u)
+            }
+        }
+        return out
+    }
+}

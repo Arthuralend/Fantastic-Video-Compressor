@@ -2,6 +2,7 @@ import Foundation
 import AVFoundation
 import VideoToolbox
 import CoreMedia
+import CoreImage
 
 struct VideoSettings {
     var useQuality: Bool      // constant quality (like HandBrake RF) vs. average bitrate
@@ -16,10 +17,10 @@ struct VideoSettings {
 /// H.265 (HEVC) transcoding via AVFoundation / VideoToolbox (hardware encoder on Apple Silicon).
 enum VideoCompressor {
 
-    static func compress(src: URL, dst: URL, settings: VideoSettings,
+    static func compress(src: URL, dst: URL, settings: VideoSettings, grader: ColorGrader? = nil,
                          progress: @escaping @Sendable (Double) -> Void) async throws {
         do {
-            try await encode(src: src, dst: dst, settings: settings, progress: progress)
+            try await encode(src: src, dst: dst, settings: settings, grader: grader, progress: progress)
         } catch {
             // Some encoders reject constant-quality mode: retry once with an average bitrate.
             guard settings.useQuality else { throw error }
@@ -27,7 +28,7 @@ enum VideoCompressor {
             var s = settings
             s.useQuality = false
             s.bitrateKbps = await fallbackBitrate(src, default: settings.bitrateKbps)
-            try await encode(src: src, dst: dst, settings: s, progress: progress)
+            try await encode(src: src, dst: dst, settings: s, grader: grader, progress: progress)
         }
     }
 
@@ -40,7 +41,7 @@ enum VideoCompressor {
 
     // MARK: - Encode
 
-    private static func encode(src: URL, dst: URL, settings s: VideoSettings,
+    private static func encode(src: URL, dst: URL, settings s: VideoSettings, grader: ColorGrader?,
                                progress: @escaping @Sendable (Double) -> Void) async throws {
         let asset = AVURLAsset(url: src)
         guard try await asset.load(.isReadable) else { throw CompressError(message: "Видео не читается") }
@@ -81,8 +82,10 @@ enum VideoCompressor {
         let reader = try AVAssetReader(asset: asset)
         let pixelFormat = hdr ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
                               : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-        let vOut = AVAssetReaderTrackOutput(track: vTrack,
-                                            outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: pixelFormat])
+        let vOut = AVAssetReaderTrackOutput(track: vTrack, outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: pixelFormat,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
+        ])
         vOut.alwaysCopiesSampleData = false
         guard reader.canAdd(vOut) else { throw CompressError(message: "Не удалось прочитать видео") }
         reader.add(vOut)
@@ -107,7 +110,14 @@ enum VideoCompressor {
             AVVideoHeightKey: height,
             AVVideoCompressionPropertiesKey: comp,
         ]
-        if scaled { vSettings[AVVideoScalingModeKey] = AVVideoScalingModeResizeAspect }
+        // With colour correction frames are scaled by Core Image, otherwise by the encoder.
+        if scaled && grader == nil { vSettings[AVVideoScalingModeKey] = AVVideoScalingModeResizeAspect }
+        if grader != nil {
+            // Graded frames are rendered in the source colour space: tag them explicitly (Rec.709 if untagged).
+            primaries = primaries ?? (AVVideoColorPrimaries_ITU_R_709_2 as String)
+            transfer = transfer ?? (AVVideoTransferFunction_ITU_R_709_2 as String)
+            matrix = matrix ?? (AVVideoYCbCrMatrix_ITU_R_709_2 as String)
+        }
         if let p = primaries, let t = transfer, let m = matrix {
             vSettings[AVVideoColorPropertiesKey] = [
                 AVVideoColorPrimariesKey: p,
@@ -120,6 +130,34 @@ enum VideoCompressor {
         vIn.transform = transform
         guard writer.canAdd(vIn) else { throw CompressError(message: "HEVC-кодирование недоступно") }
         writer.add(vIn)
+
+        // Video frames: straight to the encoder, or through the colour grader first.
+        let failure = ErrorBox()
+        let appendVideo: (CMSampleBuffer) -> Bool
+        if let grader {
+            let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: vIn, sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: pixelFormat,
+                kCVPixelBufferWidthKey as String: width,
+                kCVPixelBufferHeightKey as String: height,
+                kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
+            ])
+            let renderer = FrameRenderer(grader: grader, width: width, height: height,
+                                         primaries: primaries, transfer: transfer, matrix: matrix)
+            appendVideo = { sample in
+                do {
+                    guard let pool = adaptor.pixelBufferPool else {
+                        throw CompressError(message: "Нет пула кадров для цветокоррекции")
+                    }
+                    guard let frame = try renderer.render(sample, pool: pool) else { return true } // no picture
+                    return adaptor.append(frame, withPresentationTime: CMSampleBufferGetPresentationTimeStamp(sample))
+                } catch {
+                    failure.set(error)
+                    return false
+                }
+            }
+        } else {
+            appendVideo = { vIn.append($0) }
+        }
 
         var pairs: [(AVAssetReaderOutput, AVAssetWriterInput, Bool)] = [(vOut, vIn, true)]
 
@@ -192,7 +230,8 @@ enum VideoCompressor {
                         let f = min(max(t / duration, 0), 1)
                         if f - lastReported >= 0.01 { lastReported = f; progress(f) }
                     }
-                    if !input.append(sample) {
+                    let ok = autoreleasepool { isVideo ? appendVideo(sample) : input.append(sample) }
+                    if !ok {
                         input.markAsFinished(); group.leave(); return
                     }
                 }
@@ -201,6 +240,12 @@ enum VideoCompressor {
 
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             group.notify(queue: .global()) {
+                if let error = failure.error {
+                    reader.cancelReading()
+                    writer.cancelWriting()
+                    cont.resume(throwing: error)
+                    return
+                }
                 if reader.status == .failed {
                     writer.cancelWriting()
                     cont.resume(throwing: reader.error ?? CompressError(message: "Ошибка чтения видео"))
@@ -267,5 +312,70 @@ enum VideoCompressor {
             }
         }
         return out
+    }
+}
+
+/// Thread-safe holder for an error raised inside the encoding queues.
+final class ErrorBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Error?
+    var error: Error? { lock.lock(); defer { lock.unlock() }; return stored }
+    func set(_ e: Error) { lock.lock(); if stored == nil { stored = e }; lock.unlock() }
+}
+
+/// Renders decoded frames through the colour grader into encoder-ready pixel buffers (scaling if needed).
+final class FrameRenderer: @unchecked Sendable {
+    private let grader: ColorGrader
+    private let width: Int, height: Int
+    private let attachments: [CFString: CFString]
+    private let context = CIContext(options: [.workingFormat: CIFormat.RGBAh, .cacheIntermediates: false])
+
+    init(grader: ColorGrader, width: Int, height: Int, primaries: String?, transfer: String?, matrix: String?) {
+        self.grader = grader
+        self.width = width
+        self.height = height
+        var a: [CFString: CFString] = [:]
+        if let p = primaries { a[kCVImageBufferColorPrimariesKey] = p as CFString }
+        if let t = transfer { a[kCVImageBufferTransferFunctionKey] = t as CFString }
+        if let m = matrix { a[kCVImageBufferYCbCrMatrixKey] = m as CFString }
+        attachments = a
+    }
+
+    func render(_ sample: CMSampleBuffer, pool: CVPixelBufferPool) throws -> CVPixelBuffer? {
+        guard let src = CMSampleBufferGetImageBuffer(sample) else { return nil }
+        // Make sure Core Image knows the source colour space (untagged video is treated as Rec.709).
+        for (k, v) in attachments where CVBufferCopyAttachment(src, k, nil) == nil {
+            CVBufferSetAttachment(src, k, v, .shouldPropagate)
+        }
+        var out: CVPixelBuffer?
+        CVPixelBufferPoolCreatePixelBuffer(nil, pool, &out)
+        guard let dst = out else { throw CompressError(message: "Не удалось создать кадр") }
+        CVBufferPropagateAttachments(src, dst)
+
+        let colorSpace = Self.colorSpace(of: src)
+        var image = CIImage(cvPixelBuffer: src)
+        let sx = CGFloat(width) / image.extent.width, sy = CGFloat(height) / image.extent.height
+        if abs(sx - 1) > 0.0001 || abs(sy - 1) > 0.0001 {
+            if let f = CIFilter(name: "CILanczosScaleTransform") {
+                f.setValue(image, forKey: kCIInputImageKey)
+                f.setValue(sy, forKey: kCIInputScaleKey)
+                f.setValue(sx / sy, forKey: kCIInputAspectRatioKey)
+                image = f.outputImage ?? image
+            }
+            image = image.transformed(by: CGAffineTransform(translationX: -image.extent.origin.x,
+                                                            y: -image.extent.origin.y))
+        }
+        let graded = grader.apply(image, lutSpace: colorSpace)
+        context.render(graded, to: dst, bounds: CGRect(x: 0, y: 0, width: width, height: height),
+                       colorSpace: colorSpace)
+        return dst
+    }
+
+    private static func colorSpace(of buffer: CVPixelBuffer) -> CGColorSpace {
+        if let att = CVBufferCopyAttachments(buffer, .shouldPropagate),
+           let cs = CVImageBufferCreateColorSpaceFromAttachments(att)?.takeRetainedValue() {
+            return cs
+        }
+        return CGColorSpace(name: CGColorSpace.itur_709) ?? CGColorSpaceCreateDeviceRGB()
     }
 }
