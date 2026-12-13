@@ -386,7 +386,7 @@ struct PreviewPane: View {
                 let grader = try ColorGrader(s)
                 let space = CGColorSpace(name: CGColorSpace.itur_709) ?? CGColorSpaceCreateDeviceRGB()
                 let out = grader.apply(CIImage(cgImage: frame), lutSpace: space)
-                guard let cg = PreviewPane.context.createCGImage(out, from: out.extent) else {
+                guard let cg = PreviewRenderer.context.createCGImage(out, from: out.extent) else {
                     throw CompressError(message: "Не удалось отрисовать кадр")
                 }
                 return .success(cg)
@@ -400,6 +400,8 @@ struct PreviewPane: View {
         case let .failure(e): rendered = frame; error = e.localizedDescription
         }
     }
+}
 
-    private static let context = CIContext(options: [.workingFormat: CIFormat.RGBAh])
+private enum PreviewRenderer {
+    static let context = CIContext(options: [.workingFormat: CIFormat.RGBAh])
 }
