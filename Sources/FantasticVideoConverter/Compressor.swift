@@ -10,10 +10,11 @@ enum Prefs {
     static let cShadowsKey = "colorShadows", cSaturationKey = "colorSaturation", cVibranceKey = "colorVibrance"
     static let cTemperatureKey = "colorTemperature", cTintKey = "colorTint"
     static let cLUTKey = "colorLUT", cLUTIntensityKey = "colorLUTIntensity"
+    static let cSaveVariantKey = "colorSaveVariant"   // graded result saved as "name 1", "name 2" …
 
     static let allKeys = [vUseQualityKey, vQualityKey, vBitrateKey, vMaxHeightKey, aAACKey, aKbpsKey, vMetaKey,
                           outReplaceKey, cExposureKey, cContrastKey, cHighlightsKey, cShadowsKey, cSaturationKey,
-                          cVibranceKey, cTemperatureKey, cTintKey, cLUTKey, cLUTIntensityKey]
+                          cVibranceKey, cTemperatureKey, cTintKey, cLUTKey, cLUTIntensityKey, cSaveVariantKey]
 
     static func int(_ k: String, _ d: Int) -> Int {
         UserDefaults.standard.object(forKey: k) == nil ? d : UserDefaults.standard.integer(forKey: k)
@@ -85,7 +86,9 @@ enum Compressor {
         let before = (attrs[.size] as? Int) ?? 0
         let color = Prefs.color
         let grader = color.isNeutral ? nil : try ColorGrader(color)
-        let replace = Prefs.replaceOriginal
+        // Graded variants can be kept next to the original as "name 1", "name 2" … instead of replacing it.
+        let variant = grader != nil && Prefs.bool(Prefs.cSaveVariantKey, true)
+        let replace = Prefs.replaceOriginal && !variant
         let folder = url.deletingLastPathComponent()
         let folderWritable = fm.isWritableFile(atPath: folder.path)
         if !replace && !folderWritable { throw CompressError(message: "Папка недоступна для записи") }
@@ -112,8 +115,9 @@ enum Compressor {
         try? fm.setAttributes(keep, ofItemAtPath: tmp.path)
 
         if !replace {
-            let dst = uniqueURL(folder, url.deletingPathExtension().lastPathComponent + "_converted",
-                                url.pathExtension)
+            let base = url.deletingPathExtension().lastPathComponent
+            let dst = variant ? numberedURL(folder, base, url.pathExtension)
+                              : uniqueURL(folder, base + "_converted", url.pathExtension)
             try fm.moveItem(at: tmp, to: dst)
             try? fm.setAttributes(keep, ofItemAtPath: dst.path)
             return .compressed(before: before, after: after, saved: dst)
@@ -129,6 +133,16 @@ enum Compressor {
         }
         try? fm.setAttributes(keep, ofItemAtPath: url.path)
         return .compressed(before: before, after: after, saved: nil)
+    }
+
+    /// First free "name N.ext" (N = 1, 2, 3 …).
+    private static func numberedURL(_ dir: URL, _ base: String, _ ext: String) -> URL {
+        var i = 1
+        while true {
+            let u = dir.appendingPathComponent("\(base) \(i)").appendingPathExtension(ext)
+            if !FileManager.default.fileExists(atPath: u.path) { return u }
+            i += 1
+        }
     }
 
     private static func uniqueURL(_ dir: URL, _ base: String, _ ext: String) -> URL {

@@ -6,6 +6,8 @@ colour correction and a LUT.
 
 * Encoding uses AVFoundation + VideoToolbox: **hardware-accelerated on Apple Silicon (M1 and newer)**.
 * Defaults follow HandBrake's "H.265 Apple VideoToolbox" presets: constant quality 65, AAC 160 kbps.
+* Modern sidebar layout: **Queue** (thumbnails, progress), **Encoding**, **Colour & LUT**.
+  Drop files anywhere in the window.
 * **Encoding** tab: constant quality or average bitrate, max height (4K / 1440p / 1080p / 720p / 480p),
   audio AAC kbps or copy without re-encoding, metadata on/off, and what to do with the result:
   * replace the original (the original goes to the Trash; without colour changes only if the result is smaller), or
@@ -16,7 +18,10 @@ colour correction and a LUT.
     `~/Library/Application Support/Fantastic Video Converter/LUTs`. LUT intensity 0–100 %.
   * Basic correction: exposure, contrast, highlights, shadows, saturation, vibrance, temperature, tint
     (double-click a name to reset it).
-  * Live preview of any frame of a chosen video, with an "Original" toggle for comparison.
+  * Live preview to the right of the controls: any frame of a chosen video (or one from the queue),
+    after / before / split-screen comparison with a draggable divider.
+  * "Save variant next to the original": graded results are written as `name 1.ext`, `name 2.ext` …
+    and the original is never replaced (on by default).
   * Basic correction is applied first, then the LUT, in the video's own colour space (Rec.709 / HLG / PQ).
 * Resolution and frame rate are kept unless a max height is chosen.
 * Tags are preserved: QuickTime / iTunes metadata (creation date, GPS location, camera make/model …);

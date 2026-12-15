@@ -19,9 +19,9 @@ struct FantasticVideoConverterApp: App {
     var body: some Scene {
         WindowGroup("Fantastic Video Converter") {
             ContentView()
-                .frame(minWidth: 560, minHeight: 640)
+                .frame(minWidth: 940, minHeight: 600)
         }
-        .defaultSize(width: 640, height: 860)
+        .defaultSize(width: 1180, height: 760)
         .windowResizability(.contentMinSize)
     }
 }
