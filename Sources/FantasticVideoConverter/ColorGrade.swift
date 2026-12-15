@@ -14,25 +14,31 @@ struct ColorSettings: Equatable {
     var lutName = ""        // name in the LUT library, "" = none
     var lutIntensity = 100.0 // 0…100 %
     var lutTo709 = false    // the LUT converts log footage to Rec.709 (output is tagged Rec.709)
+    var lut2Name = ""       // second LUT, applied after the first one
+    var lut2Intensity = 100.0
     var autoEnabled = false // automatic per-video correction
     var autoStrength = 85.0 // 0…100 %
     var logMode = 0         // Apple Log input: 0 = detect, 1 = always, 2 = never convert (see LogInput)
 
     var hasLUT: Bool { !lutName.isEmpty && lutIntensity > 0 }
+    var hasLUT2: Bool { !lut2Name.isEmpty && lut2Intensity > 0 }
+    var lutSummary: String { [hasLUT ? lutName : "", hasLUT2 ? lut2Name : ""].filter { !$0.isEmpty }.joined(separator: " + ") }
     var hasAuto: Bool { autoEnabled && autoStrength > 0 }
     var hasAdjustments: Bool {
         exposure != 0 || contrast != 0 || highlights != 0 || shadows != 0
             || saturation != 0 || vibrance != 0 || temperature != 0 || tint != 0
     }
-    var isNeutral: Bool { !hasLUT && !hasAdjustments && !hasAuto }
+    var isNeutral: Bool { !hasLUT && !hasLUT2 && !hasAdjustments && !hasAuto }
 }
 
 /// Applies `ColorSettings` to Core Image frames.
 /// Creative LUT:     auto → basic correction → LUT (all in the video's colour space).
 /// Log → Rec.709 LUT: LUT → auto → basic correction (auto analyses the converted picture).
+/// The second LUT always comes last, in the colour space the picture has at that point.
 struct ColorGrader {
     let settings: ColorSettings
     private let lut: CubeLUT?
+    private let lut2: CubeLUT?
     private let auto: CubeLUT?
 
     static let rec709 = CGColorSpace(name: CGColorSpace.itur_709) ?? CGColorSpaceCreateDeviceRGB()
@@ -40,6 +46,7 @@ struct ColorGrader {
     init(_ settings: ColorSettings, auto: AutoGrade? = nil) throws {
         self.settings = settings
         lut = settings.hasLUT ? try LUTFiles.load(settings.lutName) : nil
+        lut2 = settings.hasLUT2 ? try LUTFiles.load(settings.lut2Name) : nil
         self.auto = settings.hasAuto ? auto?.cube(strength: Float(settings.autoStrength / 100)) : nil
     }
 
@@ -57,15 +64,20 @@ struct ColorGrader {
     func apply(_ input: CIImage, sourceSpace: CGColorSpace) -> CIImage {
         var img = input
         if outputsRec709, let lut {
-            img = mixLUT(original: img, graded: convert(img, lut, from: sourceSpace, to: Self.rec709))
+            img = mix(original: img, graded: convert(img, lut, from: sourceSpace, to: Self.rec709),
+                      settings.lutIntensity)
             img = applyAuto(img, space: Self.rec709)
             img = applyBasic(img)
         } else {
             img = applyAuto(img, space: sourceSpace)
             img = applyBasic(img)
             if let lut {
-                img = mixLUT(original: img, graded: cube(img, lut, space: sourceSpace))
+                img = mix(original: img, graded: cube(img, lut, space: sourceSpace), settings.lutIntensity)
             }
+        }
+        if let lut2 {
+            img = mix(original: img, graded: cube(img, lut2, space: outputSpace(for: sourceSpace)),
+                      settings.lut2Intensity)
         }
         return img.cropped(to: input.extent)
     }
@@ -131,11 +143,11 @@ struct ColorGrader {
         return f.outputImage?.matchedToWorkingSpace(from: to) ?? img
     }
 
-    private func mixLUT(original: CIImage, graded: CIImage) -> CIImage {
-        guard settings.lutIntensity < 100, let mix = CIFilter(name: "CIMix") else { return graded }
+    private func mix(original: CIImage, graded: CIImage, _ intensity: Double) -> CIImage {
+        guard intensity < 100, let mix = CIFilter(name: "CIMix") else { return graded }
         mix.setValue(graded, forKey: kCIInputImageKey)
         mix.setValue(original, forKey: kCIInputBackgroundImageKey)
-        mix.setValue(settings.lutIntensity / 100, forKey: "inputAmount")
+        mix.setValue(intensity / 100, forKey: "inputAmount")
         return mix.outputImage ?? graded
     }
 }

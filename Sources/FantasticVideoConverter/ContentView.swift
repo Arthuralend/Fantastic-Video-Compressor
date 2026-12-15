@@ -35,6 +35,7 @@ struct ContentView: View {
         .animation(.easeOut(duration: 0.15), value: targeted)
         .onAppear {
             if !color.lut.isEmpty && !luts.names.contains(color.lut) { color.lut = "" } // removed outside the app
+            if !color.lut2.isEmpty && !luts.names.contains(color.lut2) { color.lut2 = "" }
         }
     }
 
@@ -105,11 +106,14 @@ struct ColorPrefs: DynamicProperty {
     @AppStorage(Prefs.cAutoKey) var auto = false
     @AppStorage(Prefs.cAutoStrengthKey) var autoStrength = 85.0
     @AppStorage(Prefs.cLogKey) var logMode = 0
+    @AppStorage(Prefs.cLUT2Key) var lut2 = ""
+    @AppStorage(Prefs.cLUT2IntensityKey) var lut2Intensity = 100.0
 
     var settings: ColorSettings {
         ColorSettings(exposure: exposure, contrast: contrast, highlights: highlights, shadows: shadows,
                       saturation: saturation, vibrance: vibrance, temperature: temperature, tint: tint,
                       lutName: lut, lutIntensity: lutIntensity, lutTo709: lutTo709,
+                      lut2Name: lut2, lut2Intensity: lut2Intensity,
                       autoEnabled: auto, autoStrength: autoStrength, logMode: logMode)
     }
 
@@ -212,7 +216,7 @@ private struct QueuePage: View {
             Chip(text: vUseQ ? "HEVC · качество \(vQ)" : "HEVC · \(vBitrate) кбит/с", systemImage: "film")
             if vMaxH > 0 { Chip(text: "≤ \(vMaxH)p", systemImage: "arrow.down.right.and.arrow.up.left") }
             if !color.settings.isNeutral {
-                Chip(text: color.settings.hasLUT ? "LUT: \(color.lut)" : "Цветокоррекция",
+                Chip(text: color.settings.lutSummary.isEmpty ? "Цветокоррекция" : "LUT: \(color.settings.lutSummary)",
                      systemImage: "camera.filters", tint: .accentColor)
             }
             let variant = !color.settings.isNeutral && color.saveVariant
@@ -427,8 +431,9 @@ private struct ColorPage: View {
             ToolbarItemGroup {
                 Button {
                     c.resetAdjustments(); c.lut = ""; c.lutIntensity = 100; c.auto = false
+                    c.lut2 = ""; c.lut2Intensity = 100
                 } label: { Label("Сбросить всё", systemImage: "arrow.counterclockwise") }
-                    .disabled(c.settings.isNeutral && c.lut.isEmpty)
+                    .disabled(c.settings.isNeutral && c.lut.isEmpty && c.lut2.isEmpty)
                     .help("Сбросить коррекцию и LUT")
             }
         }
@@ -489,6 +494,17 @@ private struct ColorPage: View {
                             .help("Включите для технических LUT (S-Log3, V-Log, Apple Log … → Rec.709): результат пометится как Rec.709")
                     }
                 }
+                Picker("Второй LUT", selection: c.$lut2) {
+                    Text("Без второго LUT").tag("")
+                    if !luts.names.isEmpty { Divider() }
+                    ForEach(luts.names, id: \.self) { Text($0).tag($0) }
+                }
+                .help("Применяется после первого LUT — например, техническое преобразование, затем творческий образ")
+                if !c.lut2.isEmpty {
+                    DoubleSlider(title: "Интенсивность 2", value: c.$lut2Intensity, range: 0...100, neutral: 100) {
+                        String(format: "%.0f%%", $0)
+                    }
+                }
                 HStack {
                     Button { importLUTs() } label: { Label("Добавить…", systemImage: "plus") }
                     Spacer()
@@ -499,6 +515,7 @@ private struct ColorPage: View {
                     Button {
                         let name = c.lut
                         c.lut = ""
+                        if c.lut2 == name { c.lut2 = "" }
                         luts.remove(name)
                     } label: { Image(systemName: "trash") }
                         .help("Удалить выбранный LUT (в Корзину)")
@@ -511,7 +528,7 @@ private struct ColorPage: View {
             } header: {
                 Text("LUT")
             } footer: {
-                Text("3D и 1D .cube (Adobe / DaVinci Resolve). Можно перетащить файлы прямо в окно. LUT применяется после коррекции, в цветовом пространстве видео.")
+                Text("3D и 1D .cube (Adobe / DaVinci Resolve). Можно перетащить файлы прямо в окно. LUT применяются после коррекции: сначала первый, потом второй (у каждого своя интенсивность).")
             }
 
             Section {

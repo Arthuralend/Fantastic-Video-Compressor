@@ -17,7 +17,8 @@ colour correction and a LUT.
 * **Colour & LUT** tab:
   * LUT library: add `.cube` files (3D or 1D, Adobe / DaVinci Resolve format, any `DOMAIN_MIN/MAX`) with
     *Add…* or by dropping them onto the window. They are stored in
-    `~/Library/Application Support/Fantastic Video Converter/LUTs`. LUT intensity 0–100 %.
+    `~/Library/Application Support/Fantastic Video Converter/LUTs`. Two LUT slots applied one after
+    the other (e.g. a technical conversion, then a creative look), each with its own intensity 0–100 %.
   * **Apple Log input (iPhone 15 Pro and newer)**: detected from the file's tags (or forced) and converted
     to Rec.709 first — Apple Log curve, BT.2020 → 709 with soft gamut compression, filmic tone map — so auto
     correction, sliders and every creative LUT work on a normal picture. Output is tagged Rec.709, 10 bit.

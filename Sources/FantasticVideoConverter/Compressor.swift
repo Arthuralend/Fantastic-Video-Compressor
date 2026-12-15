@@ -14,11 +14,12 @@ enum Prefs {
     static let parallelKey = "parallelJobs"
     static let cSaveVariantKey = "colorSaveVariant"
     static let cLUTTo709Key = "colorLUTTo709", cAutoKey = "colorAuto", cAutoStrengthKey = "colorAutoStrength"
-    static let cLogKey = "colorAppleLogMode"   // graded result saved as "name 1", "name 2" …
+    static let cLogKey = "colorAppleLogMode"
+    static let cLUT2Key = "colorLUT2", cLUT2IntensityKey = "colorLUT2Intensity"   // graded result saved as "name 1", "name 2" …
 
     static let allKeys = [vUseQualityKey, vQualityKey, vBitrateKey, vMaxHeightKey, aAACKey, aKbpsKey, vMetaKey,
                           outReplaceKey, cExposureKey, cContrastKey, cHighlightsKey, cShadowsKey, cSaturationKey,
-                          cVibranceKey, cTemperatureKey, cTintKey, cLUTKey, cLUTIntensityKey, cSaveVariantKey, parallelKey, cLUTTo709Key, cAutoKey, cAutoStrengthKey, cLogKey]
+                          cVibranceKey, cTemperatureKey, cTintKey, cLUTKey, cLUTIntensityKey, cSaveVariantKey, parallelKey, cLUTTo709Key, cAutoKey, cAutoStrengthKey, cLogKey, cLUT2Key, cLUT2IntensityKey]
 
     static func int(_ k: String, _ d: Int) -> Int {
         UserDefaults.standard.object(forKey: k) == nil ? d : UserDefaults.standard.integer(forKey: k)
@@ -44,6 +45,8 @@ enum Prefs {
                       lutName: UserDefaults.standard.string(forKey: cLUTKey) ?? "",
                       lutIntensity: double(cLUTIntensityKey, 100),
                       lutTo709: bool(cLUTTo709Key, false),
+                      lut2Name: UserDefaults.standard.string(forKey: cLUT2Key) ?? "",
+                      lut2Intensity: double(cLUT2IntensityKey, 100),
                       autoEnabled: bool(cAutoKey, false),
                       autoStrength: double(cAutoStrengthKey, 85),
                       logMode: int(cLogKey, 0))
