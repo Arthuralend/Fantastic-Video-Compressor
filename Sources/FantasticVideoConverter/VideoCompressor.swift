@@ -23,10 +23,20 @@ enum VideoCompressor {
             || (transfer?.lowercased().contains("log") ?? false)
     }
 
+    /// Transfer function tag of the first video track (nil when untagged).
+    static func transferFunction(_ url: URL) async -> String? {
+        guard let t = try? await AVURLAsset(url: url).loadTracks(withMediaType: .video).first,
+              let fd = try? await t.load(.formatDescriptions).first,
+              let ext = CMFormatDescriptionGetExtensions(fd) as? [String: Any] else { return nil }
+        return ext[kCMFormatDescriptionExtension_TransferFunction as String] as? String
+    }
+
     static func compress(src: URL, dst: URL, settings: VideoSettings, grader: ColorGrader? = nil,
+                         logInput: Bool = false,
                          progress: @escaping @Sendable (Double) -> Void) async throws {
         do {
-            try await encode(src: src, dst: dst, settings: settings, grader: grader, progress: progress)
+            try await encode(src: src, dst: dst, settings: settings, grader: grader, logInput: logInput,
+                             progress: progress)
         } catch {
             // Some encoders reject constant-quality mode: retry once with an average bitrate.
             guard settings.useQuality else { throw error }
@@ -34,7 +44,7 @@ enum VideoCompressor {
             var s = settings
             s.useQuality = false
             s.bitrateKbps = await fallbackBitrate(src, default: settings.bitrateKbps)
-            try await encode(src: src, dst: dst, settings: s, grader: grader, progress: progress)
+            try await encode(src: src, dst: dst, settings: s, grader: grader, logInput: logInput, progress: progress)
         }
     }
 
@@ -47,7 +57,7 @@ enum VideoCompressor {
 
     // MARK: - Encode
 
-    private static func encode(src: URL, dst: URL, settings s: VideoSettings, grader: ColorGrader?,
+    private static func encode(src: URL, dst: URL, settings s: VideoSettings, grader: ColorGrader?, logInput: Bool,
                                progress: @escaping @Sendable (Double) -> Void) async throws {
         let asset = AVURLAsset(url: src)
         guard try await asset.load(.isReadable) else { throw CompressError(message: "Видео не читается") }
@@ -69,7 +79,7 @@ enum VideoCompressor {
         }
         let hdr = transfer == (kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String)
             || transfer == (kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ as String)
-        let tenBit = hdr || isWideOrLog(primaries: primaries, transfer: transfer)
+        let tenBit = hdr || logInput || isWideOrLog(primaries: primaries, transfer: transfer)
 
         // Output size (encoded orientation; rotation is kept via the track transform).
         var width = Int(natural.width), height = Int(natural.height)
@@ -126,7 +136,7 @@ enum VideoCompressor {
             matrix = matrix ?? (AVVideoYCbCrMatrix_ITU_R_709_2 as String)
         }
         // A log → Rec.709 LUT changes the colour space: the file is tagged Rec.709.
-        let to709 = grader?.outputsRec709 ?? false
+        let to709 = grader != nil && (logInput || grader?.outputsRec709 == true)
         let outTags: (String?, String?, String?) = to709
             ? (AVVideoColorPrimaries_ITU_R_709_2, AVVideoTransferFunction_ITU_R_709_2, AVVideoYCbCrMatrix_ITU_R_709_2)
             : (primaries, transfer, matrix)
@@ -156,6 +166,7 @@ enum VideoCompressor {
             let renderer = FrameRenderer(grader: grader, width: width, height: height,
                                          primaries: primaries, transfer: transfer, matrix: matrix)
             renderer.outputRec709 = to709
+            renderer.inputLog = logInput
             appendVideo = { sample in
                 do {
                     guard let pool = adaptor.pixelBufferPool else {
@@ -342,6 +353,7 @@ final class FrameRenderer: @unchecked Sendable {
     private let width: Int, height: Int
     private let attachments: [CFString: CFString]
     var outputRec709 = false
+    var inputLog = false       // source is Apple Log: converted to Rec.709 before grading
     private let context = CIContext(options: [.workingFormat: CIFormat.RGBAh, .cacheIntermediates: false])
 
     init(grader: ColorGrader, width: Int, height: Int, primaries: String?, transfer: String?, matrix: String?) {
@@ -369,8 +381,8 @@ final class FrameRenderer: @unchecked Sendable {
             CVBufferSetAttachment(dst, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
         }
 
-        let colorSpace = Self.colorSpace(of: src)
-        var image = CIImage(cvPixelBuffer: src)
+        let colorSpace = inputLog ? ColorGrader.rec709 : Self.colorSpace(of: src)
+        var image = inputLog ? LogInput.convert(LogInput.raw(src)) : CIImage(cvPixelBuffer: src)
         let sx = CGFloat(width) / image.extent.width, sy = CGFloat(height) / image.extent.height
         if abs(sx - 1) > 0.0001 || abs(sy - 1) > 0.0001 {
             if let f = CIFilter(name: "CILanczosScaleTransform") {

@@ -103,13 +103,14 @@ struct ColorPrefs: DynamicProperty {
     @AppStorage(Prefs.cSaveVariantKey) var saveVariant = true
     @AppStorage(Prefs.cLUTTo709Key) var lutTo709 = false
     @AppStorage(Prefs.cAutoKey) var auto = false
-    @AppStorage(Prefs.cAutoStrengthKey) var autoStrength = 70.0
+    @AppStorage(Prefs.cAutoStrengthKey) var autoStrength = 85.0
+    @AppStorage(Prefs.cLogKey) var logMode = 0
 
     var settings: ColorSettings {
         ColorSettings(exposure: exposure, contrast: contrast, highlights: highlights, shadows: shadows,
                       saturation: saturation, vibrance: vibrance, temperature: temperature, tint: tint,
                       lutName: lut, lutIntensity: lutIntensity, lutTo709: lutTo709,
-                      autoEnabled: auto, autoStrength: autoStrength)
+                      autoEnabled: auto, autoStrength: autoStrength, logMode: logMode)
     }
 
     func resetAdjustments() {
@@ -440,11 +441,25 @@ private struct ColorPage: View {
     private var controls: some View {
         Form {
             Section {
+                Picker("Apple Log", selection: c.$logMode) {
+                    Text("Определять автоматически").tag(0)
+                    Text("Всегда считать Apple Log").tag(1)
+                    Text("Не преобразовывать").tag(2)
+                }
+            } header: {
+                Text("Исходник — iPhone 15 Pro и новее")
+            } footer: {
+                Text(c.logMode == 2
+                     ? "Log-видео обрабатывается как есть — выбирайте, если используете свой технический LUT для Apple Log (и включите «LUT переводит log в Rec.709»)."
+                     : "Apple Log сначала переводится в Rec.709 (кривая Apple Log, гамут BT.2020 → 709 с мягким сжатием, плёночная тональная кривая), и уже на нормальной картинке работают автокоррекция, ползунки и любые LUT. Результат помечается как Rec.709, 10 бит. «Всегда» — для файлов без меток (например, после монтажа).")
+            }
+
+            Section {
                 Toggle(isOn: c.$auto) {
                     Label("Автоматическая цветокоррекция", systemImage: "wand.and.stars")
                 }
                 if c.auto {
-                    DoubleSlider(title: "Сила", value: c.$autoStrength, range: 0...100, neutral: 70) {
+                    DoubleSlider(title: "Сила", value: c.$autoStrength, range: 0...100, neutral: 85) {
                         String(format: "%.0f%%", $0)
                     }
                 }
@@ -640,8 +655,8 @@ struct PreviewPane: View {
     @State private var analyzing = false
 
     private struct RenderKey: Equatable { let settings: ColorSettings, frameID: Int, auto: AutoGrade? }
-    private struct AutoKey: Equatable { let url: URL?, enabled: Bool, lut: String, to709: Bool }
-    private struct FrameKey: Equatable { let url: URL?, position: Double }
+    private struct AutoKey: Equatable { let url: URL?, enabled: Bool, lut: String, to709: Bool, logMode: Int }
+    private struct FrameKey: Equatable { let url: URL?, position: Double, logMode: Int }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -654,9 +669,10 @@ struct PreviewPane: View {
             }
         }
         .background(Color(nsColor: .windowBackgroundColor))
-        .task(id: FrameKey(url: videoURL, position: position)) { await loadFrame() }
+        .task(id: FrameKey(url: videoURL, position: position, logMode: settings.logMode)) { await loadFrame() }
         .task(id: AutoKey(url: videoURL, enabled: settings.autoEnabled,
-                          lut: settings.hasLUT ? settings.lutName : "", to709: settings.lutTo709)) { await analyze() }
+                          lut: settings.hasLUT ? settings.lutName : "", to709: settings.lutTo709,
+                          logMode: settings.logMode)) { await analyze() }
         .task(id: RenderKey(settings: settings, frameID: frameID, auto: autoGrade)) { await render() }
     }
 
@@ -676,11 +692,22 @@ struct PreviewPane: View {
             .menuStyle(.borderlessButton)
             .fixedSize()
             Spacer()
+            if source?.isLog == true {
+                Label("Apple Log → Rec.709", systemImage: "camera.aperture")
+                    .font(.caption.weight(.medium)).padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(Color.accentColor.opacity(0.15), in: Capsule())
+            }
             if analyzing {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small)
                     Text("Анализ…").font(.caption).foregroundStyle(.secondary)
                 }
+            } else if settings.autoEnabled, let autoGrade {
+                Label(autoGrade.summary, systemImage: "wand.and.stars")
+                    .font(.caption).lineLimit(1).truncationMode(.tail)
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(Color.secondary.opacity(0.15), in: Capsule())
+                    .help("Что сделала автокоррекция для этого видео: \(autoGrade.summary)")
             }
             Picker("", selection: $mode) {
                 Text("После").tag(Mode.after)
@@ -804,10 +831,10 @@ struct PreviewPane: View {
         guard let url = videoURL else { return }
         try? await Task.sleep(nanoseconds: 120_000_000) // debounce while the slider moves
         if Task.isCancelled { return }
-        let pos = position
+        let pos = position, mode = settings.logMode
         do {
             let src = try await Task.detached(priority: .userInitiated) {
-                try await PreviewSource.decode(url, at: pos)
+                try await PreviewSource.decode(url, at: pos, logMode: mode)
             }.value
             if Task.isCancelled { return }
             duration = src.duration
@@ -828,7 +855,7 @@ struct PreviewPane: View {
         let s = settings
         let result = await Task.detached(priority: .userInitiated) { () -> AutoGrade? in
             guard let base = try? ColorGrader(s) else { return nil }
-            return try? await AutoGrade.analyze(url) { base.analysisInput($0, space: $1, hdr: $2) }
+            return try? await AutoGrade.analyze(url, logMode: s.logMode) { base.analysisInput($0, space: $1, hdr: $2) }
         }.value
         if Task.isCancelled { return }
         autoGrade = result

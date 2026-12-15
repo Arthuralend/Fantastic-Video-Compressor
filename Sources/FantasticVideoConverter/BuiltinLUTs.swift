@@ -3,7 +3,9 @@ import Foundation
 /// Looks that ship with the app. They are generated here (not copied from anywhere) and written into
 /// the LUT library as ordinary .cube files, so they can be removed, restored or used in other apps.
 enum BuiltinLUTs {
-    static let version = 1
+    static let version = 2
+    /// Earlier versions shipped this as a LUT; Apple Log is now converted automatically on input.
+    static let retired = ["Apple Log → Rec.709"]
     static let versionKey = "builtinLUTsVersion"
 
     struct Look {
@@ -80,8 +82,6 @@ enum BuiltinLUTs {
             c = SIMD3(repeating: y) + (c - y) * 1.3
             return keepLuma(c, y)
         },
-        Look(name: "Apple Log → Rec.709", title: "Apple Log to Rec.709 (iPhone 15 Pro and newer)",
-             outputsRec709: true) { v in appleLogTo709(v) },
     ]
 
     /// Writes the looks into the library (all of them, or only the missing ones).
@@ -91,6 +91,22 @@ enum BuiltinLUTs {
             if !overwrite && FileManager.default.fileExists(atPath: url.path) { continue }
             try? cubeText(look).write(to: url, atomically: true, encoding: .utf8)
         }
+    }
+
+    /// A look as an in-memory LUT (red changes fastest, like .cube files).
+    static func table(size n: Int, _ transform: (SIMD3<Float>) -> SIMD3<Float>) -> CubeLUT {
+        var out = [Float](repeating: 1, count: n * n * n * 4)
+        for b in 0..<n {
+            for g in 0..<n {
+                for r in 0..<n {
+                    let e = SIMD3<Float>(Float(r), Float(g), Float(b)) / Float(n - 1)
+                    let o = transform(e).clamped(lowerBound: .zero, upperBound: .one)
+                    let i = (r + g * n + b * n * n) * 4
+                    out[i] = o.x; out[i + 1] = o.y; out[i + 2] = o.z
+                }
+            }
+        }
+        return CubeLUT(size: n, data: out.withUnsafeBufferPointer { Data(buffer: $0) })
     }
 
     static func cubeText(_ look: Look, size n: Int = 33) -> String {
@@ -158,10 +174,18 @@ enum BuiltinLUTs {
             1.6605 * lin.x - 0.5876 * lin.y - 0.0728 * lin.z,
             -0.1246 * lin.x + 1.1329 * lin.y - 0.0083 * lin.z,
             -0.0182 * lin.x - 0.1006 * lin.y + 1.1187 * lin.z)
-        rgb = rgb.clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1000)) * 0.7
-        // Filmic tone map (ACES approximation) and Rec.709 / BT.1886 display encoding.
+        // Gamut compression: colours outside Rec.709 are pulled towards grey instead of clipping
+        // (keeps hue, avoids harsh neon edges on saturated lights and flowers).
+        let y = max(luma(rgb), 0)
+        let mn = rgb.min()
+        if mn < 0 { rgb = y > 0 ? SIMD3(repeating: y) + (rgb - y) * (y / (y - mn)) : .zero }
+        rgb = rgb.clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 1000)) * 0.72
+        // Filmic tone map (ACES approximation): soft shoulder for the highlights log keeps.
         let num = rgb * (rgb * 2.51 + 0.03)
         let den = rgb * (rgb * 2.43 + 0.59) + 0.14
-        return vpow((num / den).clamped(lowerBound: .zero, upperBound: .one), 1 / 2.4)
+        let disp = (num / den).clamped(lowerBound: .zero, upperBound: .one)
+        // Rec.709 encoding (matches the colour space the result is declared in).
+        func oetf(_ l: Float) -> Float { l < 0.018 ? 4.5 * l : 1.099 * powf(l, 0.45) - 0.099 }
+        return SIMD3(oetf(disp.x), oetf(disp.y), oetf(disp.z))
     }
 }

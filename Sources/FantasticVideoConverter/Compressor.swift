@@ -13,11 +13,12 @@ enum Prefs {
     static let cLUTKey = "colorLUT", cLUTIntensityKey = "colorLUTIntensity"
     static let parallelKey = "parallelJobs"
     static let cSaveVariantKey = "colorSaveVariant"
-    static let cLUTTo709Key = "colorLUTTo709", cAutoKey = "colorAuto", cAutoStrengthKey = "colorAutoStrength"   // graded result saved as "name 1", "name 2" …
+    static let cLUTTo709Key = "colorLUTTo709", cAutoKey = "colorAuto", cAutoStrengthKey = "colorAutoStrength"
+    static let cLogKey = "colorAppleLogMode"   // graded result saved as "name 1", "name 2" …
 
     static let allKeys = [vUseQualityKey, vQualityKey, vBitrateKey, vMaxHeightKey, aAACKey, aKbpsKey, vMetaKey,
                           outReplaceKey, cExposureKey, cContrastKey, cHighlightsKey, cShadowsKey, cSaturationKey,
-                          cVibranceKey, cTemperatureKey, cTintKey, cLUTKey, cLUTIntensityKey, cSaveVariantKey, parallelKey, cLUTTo709Key, cAutoKey, cAutoStrengthKey]
+                          cVibranceKey, cTemperatureKey, cTintKey, cLUTKey, cLUTIntensityKey, cSaveVariantKey, parallelKey, cLUTTo709Key, cAutoKey, cAutoStrengthKey, cLogKey]
 
     static func int(_ k: String, _ d: Int) -> Int {
         UserDefaults.standard.object(forKey: k) == nil ? d : UserDefaults.standard.integer(forKey: k)
@@ -44,7 +45,8 @@ enum Prefs {
                       lutIntensity: double(cLUTIntensityKey, 100),
                       lutTo709: bool(cLUTTo709Key, false),
                       autoEnabled: bool(cAutoKey, false),
-                      autoStrength: double(cAutoStrengthKey, 70))
+                      autoStrength: double(cAutoStrengthKey, 85),
+                      logMode: int(cLogKey, 0))
     }
 
     /// Settings from the previous app name (Fantastic Video Compressor) are carried over once.
@@ -94,10 +96,14 @@ enum Compressor {
         let attrs = try fm.attributesOfItem(atPath: url.path)
         let before = (attrs[.size] as? Int) ?? 0
         let color = Prefs.color
-        var grader = color.isNeutral ? nil : try ColorGrader(color)
+        // Apple Log footage is converted to Rec.709 first (also without any other correction).
+        let logInput = LogInput.active(transfer: await VideoCompressor.transferFunction(url), mode: color.logMode)
+        var grader = color.isNeutral && !logInput ? nil : try ColorGrader(color)
         if let base = grader, color.hasAuto {
             // Automatic correction is analysed for each video separately.
-            let auto = try await AutoGrade.analyze(url) { base.analysisInput($0, space: $1, hdr: $2) }
+            let auto = try await AutoGrade.analyze(url, logMode: color.logMode) {
+                base.analysisInput($0, space: $1, hdr: $2)
+            }
             grader = try ColorGrader(color, auto: auto)
         }
         // Graded variants can be kept next to the original as "name 1", "name 2" … instead of replacing it.
@@ -114,7 +120,8 @@ enum Compressor {
             .appendingPathExtension(url.pathExtension.lowercased())
         defer { try? fm.removeItem(at: tmp) }
 
-        try await VideoCompressor.compress(src: url, dst: tmp, settings: Prefs.video, grader: grader, progress: progress)
+        try await VideoCompressor.compress(src: url, dst: tmp, settings: Prefs.video, grader: grader,
+                                           logInput: logInput, progress: progress)
 
         let after = (try fm.attributesOfItem(atPath: tmp.path)[.size] as? Int) ?? 0
         guard after > 0 else { throw CompressError(message: "Empty output") }

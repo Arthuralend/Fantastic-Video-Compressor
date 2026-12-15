@@ -16,27 +16,30 @@ struct AutoGrade: Equatable, Sendable {
     var white: Float = 1
     var gamma: Float = 1
     var saturation: Float = 1
+    var contrast: Float = 0      // extra S-curve for flat pictures (0…0.5)
 
     static let frames = 8
 
     /// `prepare` maps a decoded frame to what the correction will act on (e.g. a log → Rec.709 LUT).
-    static func analyze(_ url: URL,
+    static func analyze(_ url: URL, logMode: Int = 0,
                         prepare: @escaping @Sendable (CIImage, CGColorSpace, Bool) -> (CIImage, CGColorSpace, Bool))
         async throws -> AutoGrade {
         var stats = Stats()
-        var hdr = false
+        var hdr = false, pq = false
         var decoded = 0
         for i in 0..<frames {
             try Task.checkCancellation()
-            guard let src = try? await PreviewSource.decode(url, at: (Double(i) + 0.5) / Double(frames), maxSide: 160)
+            guard let src = try? await PreviewSource.decode(url, at: (Double(i) + 0.5) / Double(frames),
+                                                               maxSide: 192, logMode: logMode)
             else { continue }
             let (img, space, isHDR) = prepare(src.image, src.colorSpace, src.isHDR)
             hdr = isHDR
+            pq = isHDR && src.isPQ
             stats.add(pixels(img, space: space))
             decoded += 1
         }
         guard decoded > 0 else { throw CompressError(message: "Автокоррекция: не удалось прочитать кадры") }
-        return stats.result(hdr: hdr)
+        return stats.result(hdr: hdr, pq: pq)
     }
 
     private static let context = CIContext(options: [.workingFormat: CIFormat.RGBAh, .cacheIntermediates: false])
@@ -93,7 +96,7 @@ struct AutoGrade: Equatable, Sendable {
             return 1
         }
 
-        func result(hdr: Bool) -> AutoGrade {
+        func result(hdr: Bool, pq: Bool) -> AutoGrade {
             var g = AutoGrade()
             guard count > 0 else { return g }
 
@@ -111,16 +114,39 @@ struct AutoGrade: Equatable, Sendable {
                 let avg = satSum / satN
                 if avg > 0.03 { g.saturation = Float(min(max(0.3 / avg, 0.85), 1.2)) }
             }
-            if hdr { return g }
+            if pq { return g } // PQ: absolute brightness, leave the tone curve alone
 
-            // Levels and mid-tones.
-            g.black = min(percentile(0.005), 0.08)
-            g.white = max(percentile(0.995), 0.8)
-            let median = (percentile(0.5) - g.black) / max(g.white - g.black, 0.1)
-            let mClamped = min(max(median, 0.05), 0.95)
-            g.gamma = min(max(logf(0.45) / logf(mClamped), 0.7), 1.45)
+            // Levels: black / white points from the luma percentiles. HLG keeps its highlight range.
+            g.black = min(percentile(0.005), hdr ? 0.08 : 0.14)
+            g.white = hdr ? 1 : max(percentile(0.995), 0.62)
+            let range = max(g.white - g.black, 0.1)
+            func norm(_ p: Double) -> Float { min(max((percentile(p) - g.black) / range, 0.02), 0.98) }
+
+            // Mid-tones: median luma to a natural level (HLG reference is lower).
+            let target: Float = hdr ? 0.38 : 0.45
+            g.gamma = min(max(logf(target) / logf(norm(0.5)), hdr ? 0.75 : 0.6), hdr ? 1.35 : 1.6)
+
+            // Contrast: flat pictures (narrow 5–95 % spread after levels) get an S-curve.
+            let lo = powf(norm(0.05), g.gamma), hi = powf(norm(0.95), g.gamma)
+            g.contrast = min(max((0.62 - (hi - lo)) * 1.4, 0), hdr ? 0.25 : 0.5)
             return g
         }
+    }
+
+    /// What the correction does, in words (for the preview).
+    var summary: String {
+        var parts: [String] = []
+        let warm = gains.x / gains.z
+        if warm > 1.03 { parts.append("теплее") } else if warm < 0.97 { parts.append("холоднее") }
+        let magenta = gains.y / ((gains.x + gains.z) / 2)
+        if magenta < 0.97 { parts.append("меньше зелени") } else if magenta > 1.03 { parts.append("меньше пурпура") }
+        if gamma < 0.93 { parts.append("светлее") } else if gamma > 1.07 { parts.append("темнее") }
+        if black > 0.02 || white < 0.97 { parts.append("уровни \(Int(black * 100))–\(Int(white * 100))%") }
+        if contrast > 0.05 { parts.append("контраст +\(Int(contrast * 100))") }
+        if abs(saturation - 1) > 0.03 {
+            parts.append("насыщенность \(saturation > 1 ? "+" : "")\(Int((saturation - 1) * 100))%")
+        }
+        return parts.isEmpty ? "картинка уже в норме" : parts.joined(separator: " · ")
     }
 
     // MARK: - LUT
@@ -136,6 +162,7 @@ struct AutoGrade: Equatable, Sendable {
                     var v = vpow(vpow(e, 2.2) * gains, 1 / 2.2)
                     v = ((v - black) / max(white - black, 0.1)).clamped(lowerBound: .zero, upperBound: .one)
                     v = vpow(v, gamma)
+                    if contrast > 0 { v += (v * v * (3 - 2 * v) - v) * contrast }
                     let y = luma(v)
                     v = (SIMD3(repeating: y) + (v - y) * saturation).clamped(lowerBound: .zero, upperBound: .one)
                     v = e + (v - e) * s

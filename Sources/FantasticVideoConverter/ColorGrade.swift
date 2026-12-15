@@ -15,7 +15,8 @@ struct ColorSettings: Equatable {
     var lutIntensity = 100.0 // 0…100 %
     var lutTo709 = false    // the LUT converts log footage to Rec.709 (output is tagged Rec.709)
     var autoEnabled = false // automatic per-video correction
-    var autoStrength = 70.0 // 0…100 %
+    var autoStrength = 85.0 // 0…100 %
+    var logMode = 0         // Apple Log input: 0 = detect, 1 = always, 2 = never convert (see LogInput)
 
     var hasLUT: Bool { !lutName.isEmpty && lutIntensity > 0 }
     var hasAuto: Bool { autoEnabled && autoStrength > 0 }

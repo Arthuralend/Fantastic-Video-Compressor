@@ -188,6 +188,12 @@ final class LUTStore: ObservableObject {
     init() {
         // Built-in looks are written once (removed ones stay removed until "Restore").
         if UserDefaults.standard.integer(forKey: BuiltinLUTs.versionKey) < BuiltinLUTs.version {
+            for name in BuiltinLUTs.retired {
+                try? FileManager.default.removeItem(at: LUTFiles.url(name))
+                if UserDefaults.standard.string(forKey: Prefs.cLUTKey) == name {
+                    UserDefaults.standard.set("", forKey: Prefs.cLUTKey)
+                }
+            }
             BuiltinLUTs.install(overwrite: false)
             UserDefaults.standard.set(BuiltinLUTs.version, forKey: BuiltinLUTs.versionKey)
             names = LUTFiles.names()
