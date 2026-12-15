@@ -129,7 +129,12 @@ final class LUTCache: @unchecked Sendable {
     static func importLUT(_ url: URL) throws -> (path: String, name: String) {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        let text = (try? String(contentsOf: url, encoding: .utf8)) ?? (try String(contentsOf: url, encoding: .isoLatin1))
+        let text: String
+        if let t = try? String(contentsOf: url, encoding: .utf8) {
+            text = t
+        } else {
+            text = try String(contentsOf: url, encoding: .isoLatin1)
+        }
         let lut = try CubeLUT.parse(text)
         let fm = FileManager.default
         let dir = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
