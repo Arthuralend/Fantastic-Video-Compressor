@@ -19,7 +19,7 @@ final class Processor: ObservableObject {
     static let shared = Processor()
     @Published var items: [Item] = []
     @Published var savedBytes = 0
-    private var running = false
+    private var running = 0
     private var queue: [Item] = []
 
     var busy: Bool {
@@ -46,14 +46,21 @@ final class Processor: ObservableObject {
         }
     }
 
-    /// Videos are encoded one at a time: the hardware encoder is already saturated by a single stream.
+    /// Number of files being converted right now.
+    var activeCount: Int { running }
+
+    /// Starts queued files until the "simultaneous files" limit is reached; each finished file frees a slot.
+    /// Files added while others are converting start right away if a slot is free.
     private func drain() async {
-        guard !running else { return }
-        running = true
-        while !queue.isEmpty {
-            await handle(queue.removeFirst())
+        while running < max(1, Prefs.parallelJobs), !queue.isEmpty {
+            let item = queue.removeFirst()
+            running += 1
+            Task {
+                await handle(item)
+                running -= 1
+                await drain()
+            }
         }
-        running = false
     }
 
     private func handle(_ item: Item) async {

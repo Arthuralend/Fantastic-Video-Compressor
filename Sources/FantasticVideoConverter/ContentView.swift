@@ -66,9 +66,12 @@ struct ContentView: View {
 
     private var sidebarFooter: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if let item = proc.items.first(where: { if case .working = $0.status { return true }; return false }) {
-                Text(item.url.lastPathComponent).font(.caption).lineLimit(1).truncationMode(.middle)
-                ProgressView(value: item.progress ?? 0).controlSize(.small)
+            let working = proc.items.filter { if case .working = $0.status { return true }; return false }
+            if !working.isEmpty {
+                Text(working.count == 1 ? working[0].url.lastPathComponent : "Обработка: \(working.count) файла(ов)")
+                    .font(.caption).lineLimit(1).truncationMode(.middle)
+                let total = working.reduce(0.0) { $0 + ($1.progress ?? 0) } / Double(working.count)
+                ProgressView(value: total).controlSize(.small)
             }
             HStack(spacing: 6) {
                 Image(systemName: "externaldrive.badge.checkmark").foregroundStyle(.green)
@@ -331,9 +334,22 @@ private struct EncodingPage: View {
     @AppStorage(Prefs.aKbpsKey) private var aKbps = 160
     @AppStorage(Prefs.vMetaKey) private var vMeta = true
     @AppStorage(Prefs.outReplaceKey) private var replaceOriginal = true
+    @AppStorage(Prefs.parallelKey) private var parallel = 2
 
     var body: some View {
         Form {
+            Section {
+                Picker("Одновременно", selection: $parallel) {
+                    ForEach(1...6, id: \.self) { n in
+                        Text(n == 1 ? "1 файл" : (n < 5 ? "\(n) файла" : "\(n) файлов")).tag(n)
+                    }
+                }
+            } header: {
+                Text("Очередь")
+            } footer: {
+                Text("Несколько видео конвертируются параллельно, новые файлы начинают обрабатываться сразу, если есть свободное место. На M1 Pro / Max / Ultra и новее два и более аппаратных кодировщика — 2–4 файла заметно быстрее; на базовом M1 обычно оптимально 2.")
+            }
+
             Section {
                 Picker("Режим", selection: $vUseQ) {
                     Text("Постоянное качество").tag(true)
@@ -578,9 +594,10 @@ struct PreviewPane: View {
     @State private var videoURL: URL?
     @State private var position = 0.5
     @State private var duration = 0.0
-    @State private var frame: CGImage?
+    @State private var source: PreviewSource?
+    @State private var frame: CGImage?      // "before", always from the same frame as `rendered`
     @State private var frameID = 0
-    @State private var rendered: CGImage?
+    @State private var rendered: CGImage?   // "after" (nil when there is nothing to apply)
     @State private var mode: Mode = .after
     @State private var split = 0.5
     @State private var error: String?
@@ -659,6 +676,16 @@ struct PreviewPane: View {
                 if dropTargeted {
                     RoundedRectangle(cornerRadius: 12).strokeBorder(Color.accentColor, lineWidth: 3).padding(8)
                 }
+                if let error, frame != nil {
+                    VStack {
+                        Spacer()
+                        Label(error, systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption).foregroundStyle(.white)
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .background(.red.opacity(0.8), in: Capsule())
+                            .padding(12)
+                    }
+                }
             }
         }
         .dropDestination(for: URL.self) { urls, _ in
@@ -732,54 +759,39 @@ struct PreviewPane: View {
         guard let url = videoURL else { return }
         try? await Task.sleep(nanoseconds: 120_000_000) // debounce while the slider moves
         if Task.isCancelled { return }
-        let asset = AVURLAsset(url: url)
-        let gen = AVAssetImageGenerator(asset: asset)
-        gen.appliesPreferredTrackTransform = true
-        gen.maximumSize = CGSize(width: 1920, height: 1920)
-        gen.requestedTimeToleranceBefore = .zero
-        gen.requestedTimeToleranceAfter = .zero
+        let pos = position
         do {
-            let d = try await asset.load(.duration)
-            let t = CMTimeMultiplyByFloat64(d, multiplier: min(max(position, 0), 0.999))
-            let img = try await gen.image(at: t).image
+            let src = try await Task.detached(priority: .userInitiated) {
+                try await PreviewSource.decode(url, at: pos)
+            }.value
             if Task.isCancelled { return }
-            duration = d.seconds
-            frame = img
+            duration = src.duration
+            source = src
             frameID += 1
             error = nil
         } catch {
-            frame = nil
+            if Task.isCancelled { return }
+            source = nil; frame = nil; rendered = nil
             self.error = "Не удалось получить кадр: \(error.localizedDescription)"
         }
     }
 
+    /// Before and after are produced together from the same decoded frame and shown at once.
     private func render() async {
-        guard let frame else { rendered = nil; return }
-        if settings.isNeutral { rendered = nil; return }
+        guard let src = source else { return }
         let s = settings
-        let result: Result<CGImage, Error> = await Task.detached(priority: .userInitiated) {
-            do {
-                let grader = try ColorGrader(s)
-                let space = CGColorSpace(name: CGColorSpace.itur_709) ?? CGColorSpaceCreateDeviceRGB()
-                let out = grader.apply(CIImage(cgImage: frame), lutSpace: space)
-                guard let cg = PreviewRenderer.context.createCGImage(out, from: out.extent) else {
-                    throw CompressError(message: "Не удалось отрисовать кадр")
-                }
-                return .success(cg)
-            } catch {
-                return .failure(error)
-            }
+        let result = await Task.detached(priority: .userInitiated) {
+            Result { try src.render(s) }
         }.value
         if Task.isCancelled { return }
         switch result {
-        case let .success(img): rendered = img; error = nil
-        case let .failure(e): rendered = nil; error = e.localizedDescription
+        case let .success(pair):
+            frame = pair.before; rendered = pair.after; error = nil
+        case let .failure(e):
+            if let before = try? src.render(ColorSettings()).before { frame = before }
+            rendered = nil; error = e.localizedDescription
         }
     }
-}
-
-private enum PreviewRenderer {
-    static let context = CIContext(options: [.workingFormat: CIFormat.RGBAh])
 }
 
 func formatBytes(_ n: Int) -> String { ByteCountFormatter.string(fromByteCount: Int64(n), countStyle: .file) }

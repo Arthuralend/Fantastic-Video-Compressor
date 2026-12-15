@@ -10,11 +10,12 @@ enum Prefs {
     static let cShadowsKey = "colorShadows", cSaturationKey = "colorSaturation", cVibranceKey = "colorVibrance"
     static let cTemperatureKey = "colorTemperature", cTintKey = "colorTint"
     static let cLUTKey = "colorLUT", cLUTIntensityKey = "colorLUTIntensity"
+    static let parallelKey = "parallelJobs"
     static let cSaveVariantKey = "colorSaveVariant"   // graded result saved as "name 1", "name 2" …
 
     static let allKeys = [vUseQualityKey, vQualityKey, vBitrateKey, vMaxHeightKey, aAACKey, aKbpsKey, vMetaKey,
                           outReplaceKey, cExposureKey, cContrastKey, cHighlightsKey, cShadowsKey, cSaturationKey,
-                          cVibranceKey, cTemperatureKey, cTintKey, cLUTKey, cLUTIntensityKey, cSaveVariantKey]
+                          cVibranceKey, cTemperatureKey, cTintKey, cLUTKey, cLUTIntensityKey, cSaveVariantKey, parallelKey]
 
     static func int(_ k: String, _ d: Int) -> Int {
         UserDefaults.standard.object(forKey: k) == nil ? d : UserDefaults.standard.integer(forKey: k)
@@ -26,6 +27,9 @@ enum Prefs {
     static func double(_ k: String, _ d: Double) -> Double {
         UserDefaults.standard.object(forKey: k) == nil ? d : UserDefaults.standard.double(forKey: k)
     }
+
+    /// How many files are converted at the same time (1…6). Default: 2.
+    static var parallelJobs: Int { min(max(int(parallelKey, 2), 1), 6) }
 
     static var replaceOriginal: Bool { bool(outReplaceKey, true) }
 

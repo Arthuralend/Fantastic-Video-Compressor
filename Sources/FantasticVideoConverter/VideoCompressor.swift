@@ -344,9 +344,7 @@ final class FrameRenderer: @unchecked Sendable {
     func render(_ sample: CMSampleBuffer, pool: CVPixelBufferPool) throws -> CVPixelBuffer? {
         guard let src = CMSampleBufferGetImageBuffer(sample) else { return nil }
         // Make sure Core Image knows the source colour space (untagged video is treated as Rec.709).
-        for (k, v) in attachments where CVBufferCopyAttachment(src, k, nil) == nil {
-            CVBufferSetAttachment(src, k, v, .shouldPropagate)
-        }
+        Self.tag(src, attachments)
         var out: CVPixelBuffer?
         CVPixelBufferPoolCreatePixelBuffer(nil, pool, &out)
         guard let dst = out else { throw CompressError(message: "Не удалось создать кадр") }
@@ -371,7 +369,14 @@ final class FrameRenderer: @unchecked Sendable {
         return dst
     }
 
-    private static func colorSpace(of buffer: CVPixelBuffer) -> CGColorSpace {
+    /// Adds colour tags the decoded buffer lacks (keeps the ones it has).
+    static func tag(_ buffer: CVPixelBuffer, _ attachments: [CFString: CFString]) {
+        for (k, v) in attachments where CVBufferCopyAttachment(buffer, k, nil) == nil {
+            CVBufferSetAttachment(buffer, k, v, .shouldPropagate)
+        }
+    }
+
+    static func colorSpace(of buffer: CVPixelBuffer) -> CGColorSpace {
         if let att = CVBufferCopyAttachments(buffer, .shouldPropagate),
            let cs = CVImageBufferCreateColorSpaceFromAttachments(att)?.takeRetainedValue() {
             return cs
