@@ -11,6 +11,7 @@ struct VideoSettings {
     var audioAAC: Bool        // true: AAC re-encode, false: copy audio untouched
     var audioKbps: Int
     var keepMetadata: Bool
+    var grade: ColorGrade? = nil   // color correction / LUT applied to every frame (nil = untouched)
 }
 
 /// H.265 (HEVC) transcoding via AVFoundation / VideoToolbox (hardware encoder on Apple Silicon).
@@ -60,17 +61,31 @@ enum VideoCompressor {
             transfer = ext[kCMFormatDescriptionExtension_TransferFunction as String] as? String
             matrix = ext[kCMFormatDescriptionExtension_YCbCrMatrix as String] as? String
         }
-        let hdr = transfer == (kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String)
+        var hdr = transfer == (kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String)
             || transfer == (kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ as String)
 
-        // Output size (encoded orientation; rotation is kept via the track transform).
+        // Color correction is rendered through Core Image in SDR Rec.709.
+        let grading = s.grade != nil
+        if grading {
+            hdr = false
+            primaries = AVVideoColorPrimaries_ITU_R_709_2
+            transfer = AVVideoTransferFunction_ITU_R_709_2
+            matrix = AVVideoYCbCrMatrix_ITU_R_709_2
+        }
+
+        // Output size. Without grading: encoded orientation (rotation is kept via the track transform).
+        // With grading the composition renders upright frames, so the display size is used.
+        let shown = natural.applying(transform)
+        let displayW = abs(shown.width), displayH = abs(shown.height)
         var width = Int(natural.width), height = Int(natural.height)
+        if grading { width = Int(displayW); height = Int(displayH) }
         var scaled = false
-        if s.maxHeight > 0 {
-            let shown = natural.applying(transform)
-            let shownH = abs(shown.height)
-            if Int(shownH) > s.maxHeight {
-                let k = CGFloat(s.maxHeight) / shownH
+        if s.maxHeight > 0, Int(displayH) > s.maxHeight {
+            let k = CGFloat(s.maxHeight) / displayH
+            if grading {
+                width = max(2, Int((displayW * k / 2).rounded()) * 2)
+                height = max(2, Int((displayH * k / 2).rounded()) * 2)
+            } else {
                 width = max(2, Int((natural.width * k / 2).rounded()) * 2)
                 height = max(2, Int((natural.height * k / 2).rounded()) * 2)
                 scaled = true
@@ -81,8 +96,17 @@ enum VideoCompressor {
         let reader = try AVAssetReader(asset: asset)
         let pixelFormat = hdr ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
                               : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-        let vOut = AVAssetReaderTrackOutput(track: vTrack,
-                                            outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: pixelFormat])
+        let pixelSettings: [String: Any] = [kCVPixelBufferPixelFormatTypeKey as String: pixelFormat]
+        let vOut: AVAssetReaderOutput
+        if let grade = s.grade {
+            let composition = GradeProcessor.makeComposition(asset: asset,
+                                                             target: CGSize(width: width, height: height)) { (grade, false) }
+            let o = AVAssetReaderVideoCompositionOutput(videoTracks: [vTrack], videoSettings: pixelSettings)
+            o.videoComposition = composition
+            vOut = o
+        } else {
+            vOut = AVAssetReaderTrackOutput(track: vTrack, outputSettings: pixelSettings)
+        }
         vOut.alwaysCopiesSampleData = false
         guard reader.canAdd(vOut) else { throw CompressError(message: "Не удалось прочитать видео") }
         reader.add(vOut)
@@ -117,7 +141,7 @@ enum VideoCompressor {
         }
         let vIn = AVAssetWriterInput(mediaType: .video, outputSettings: vSettings)
         vIn.expectsMediaDataInRealTime = false
-        vIn.transform = transform
+        vIn.transform = grading ? .identity : transform
         guard writer.canAdd(vIn) else { throw CompressError(message: "HEVC-кодирование недоступно") }
         writer.add(vIn)
 

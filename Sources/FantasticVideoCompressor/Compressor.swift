@@ -13,6 +13,11 @@ enum Prefs {
         UserDefaults.standard.object(forKey: k) == nil ? d : UserDefaults.standard.bool(forKey: k)
     }
 
+    private static func gradeForExport() -> ColorGrade? {
+        let g = ColorGrade.load()
+        return (g.applyToExport && !g.isIdentity) ? g : nil
+    }
+
     static var video: VideoSettings {
         VideoSettings(useQuality: bool(vUseQualityKey, true),
                       quality: int(vQualityKey, 65),
@@ -20,7 +25,8 @@ enum Prefs {
                       maxHeight: int(vMaxHeightKey, 0),
                       audioAAC: bool(aAACKey, true),
                       audioKbps: int(aKbpsKey, 160),
-                      keepMetadata: bool(vMetaKey, true))
+                      keepMetadata: bool(vMetaKey, true),
+                      grade: gradeForExport())
     }
 }
 

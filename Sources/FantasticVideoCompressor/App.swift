@@ -21,5 +21,10 @@ struct FantasticVideoCompressorApp: App {
                 .frame(minWidth: 520, minHeight: 520)
         }
         .windowResizability(.contentMinSize)
+
+        Window("Предпросмотр и цвет", id: "preview") {
+            PreviewView()
+                .frame(minWidth: 780, minHeight: 480)
+        }
     }
 }

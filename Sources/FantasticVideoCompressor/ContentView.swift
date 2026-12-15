@@ -2,6 +2,8 @@ import SwiftUI
 
 struct ContentView: View {
     @StateObject private var proc = Processor.shared
+    @StateObject private var preview = PreviewModel.shared
+    @Environment(\.openWindow) private var openWindow
     @AppStorage(Prefs.vUseQualityKey) private var vUseQ = true
     @AppStorage(Prefs.vQualityKey) private var vQ = 65
     @AppStorage(Prefs.vBitrateKey) private var vBitrate = 5000
@@ -16,6 +18,15 @@ struct ContentView: View {
     var body: some View {
         VStack(spacing: 12) {
             dropZone
+            HStack {
+                Button { openWindow(id: "preview") } label: {
+                    Label("Предпросмотр и цвет (LUT)…", systemImage: "slider.horizontal.below.rectangle")
+                }
+                if preview.grade.applyToExport && !preview.grade.isIdentity {
+                    Label("Коррекция применится к сжатию", systemImage: "paintpalette").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
             DisclosureGroup("Настройки", isExpanded: $showSettings) { settings.padding(.top, 6) }
             if !proc.items.isEmpty { results }
         }
@@ -95,6 +106,11 @@ struct ContentView: View {
                     Text(item.url.lastPathComponent).lineLimit(1).truncationMode(.middle)
                     Spacer()
                     status(item)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) {
+                    preview.load(item.url)
+                    openWindow(id: "preview")
                 }
             }
             .listStyle(.inset)
