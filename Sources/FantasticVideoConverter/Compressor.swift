@@ -45,10 +45,10 @@ enum Prefs {
                       temperature: double(cTemperatureKey, 0), tint: double(cTintKey, 0),
                       lutName: UserDefaults.standard.string(forKey: cLUTKey) ?? "",
                       lutIntensity: double(cLUTIntensityKey, 100),
-                      lutTo709: bool(cLUTTo709Key, false),
+                      lutTo709: false,
                       autoEnabled: bool(cAutoKey, false),
                       autoStrength: double(cAutoStrengthKey, 85),
-                      logMode: int(cLogKey, 0),
+                      logMode: 0, // Apple Log is always detected from the file's tags
                       logExposure: double(cLogEVKey, -0.5))
     }
 

@@ -101,17 +101,15 @@ struct ColorPrefs: DynamicProperty {
     @AppStorage(Prefs.cLUTKey) var lut = ""
     @AppStorage(Prefs.cLUTIntensityKey) var lutIntensity = 100.0
     @AppStorage(Prefs.cSaveVariantKey) var saveVariant = true
-    @AppStorage(Prefs.cLUTTo709Key) var lutTo709 = false
     @AppStorage(Prefs.cAutoKey) var auto = false
     @AppStorage(Prefs.cAutoStrengthKey) var autoStrength = 85.0
-    @AppStorage(Prefs.cLogKey) var logMode = 0
     @AppStorage(Prefs.cLogEVKey) var logExposure = -0.5
 
     var settings: ColorSettings {
         ColorSettings(exposure: exposure, contrast: contrast, highlights: highlights, shadows: shadows,
                       saturation: saturation, vibrance: vibrance, temperature: temperature, tint: tint,
-                      lutName: lut, lutIntensity: lutIntensity, lutTo709: lutTo709,
-                      autoEnabled: auto, autoStrength: autoStrength, logMode: logMode,
+                      lutName: lut, lutIntensity: lutIntensity, lutTo709: false,
+                      autoEnabled: auto, autoStrength: autoStrength, logMode: 0,
                       logExposure: logExposure)
     }
 
@@ -436,29 +434,16 @@ private struct ColorPage: View {
         }
     }
 
-    private var lutConverts709: Bool {
-        !c.lut.isEmpty && (try? LUTFiles.load(c.lut))?.outputsRec709 == true
-    }
-
     private var controls: some View {
         Form {
             Section {
-                Picker("Apple Log", selection: c.$logMode) {
-                    Text("Определять автоматически").tag(0)
-                    Text("Всегда считать Apple Log").tag(1)
-                    Text("Не преобразовывать").tag(2)
-                }
-                if c.logMode != 2 {
-                    DoubleSlider(title: "Экспозиция", value: c.$logExposure, range: -2...2, step: 0.05, neutral: -0.5) {
-                        String(format: "%+.2f EV", $0)
-                    }
+                DoubleSlider(title: "Экспозиция", value: c.$logExposure, range: -2...2, step: 0.05, neutral: -0.5) {
+                    String(format: "%+.2f EV", $0)
                 }
             } header: {
-                Text("Apple Log — iPhone 15 Pro и новее")
+                Text("Apple Log")
             } footer: {
-                Text(c.logMode == 2
-                     ? "Log-видео обрабатывается как есть — выбирайте, если используете свой технический LUT для Apple Log (и включите «LUT переводит log в Rec.709»)."
-                     : "Встроенный официальный LUT Apple «Apple Log to Rec709 v1.0». Экспозиция сдвигается в линейном свете перед ним (по умолчанию −0.50 EV). Затем на нормальной картинке работают автокоррекция, ползунки и LUT. Результат помечается как Rec.709, 10 бит. «Всегда» — для файлов без меток (например, после монтажа).")
+                Text("Встроенный LUT Apple «Apple Log to Rec709 v1.0».")
             }
 
             Section {
@@ -487,15 +472,6 @@ private struct ColorPage: View {
                         String(format: "%.0f%%", $0)
                     }
                 }
-                if !c.lut.isEmpty && (c.logMode == 2 || lutConverts709) {
-                    if lutConverts709 {
-                        Label("Переводит log в Rec.709 — файл будет помечен как Rec.709", systemImage: "arrow.right.circle")
-                            .font(.callout).foregroundStyle(.secondary)
-                    } else {
-                        Toggle("LUT переводит log в Rec.709", isOn: c.$lutTo709)
-                            .help("Включите для технических LUT (S-Log3, V-Log, Apple Log … → Rec.709): результат пометится как Rec.709")
-                    }
-                }
                 HStack {
                     Button { importLUTs() } label: { Label("Добавить…", systemImage: "plus") }
                     Spacer()
@@ -518,7 +494,7 @@ private struct ColorPage: View {
             } header: {
                 Text("LUT")
             } footer: {
-                Text("3D и 1D .cube (Adobe / DaVinci Resolve). Можно перетащить файлы прямо в окно. LUT применяются после коррекции: сначала первый, потом второй (у каждого своя интенсивность).")
+                Text("3D и 1D .cube (Adobe / DaVinci Resolve). Можно перетащить файлы прямо в окно.")
             }
 
             Section {
