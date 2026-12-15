@@ -114,7 +114,7 @@ struct ColorPrefs: DynamicProperty {
                       saturation: saturation, vibrance: vibrance, temperature: temperature, tint: tint,
                       lutName: lut, lutIntensity: lutIntensity, lutTo709: lutTo709,
                       lut2Name: lut2, lut2Intensity: lut2Intensity,
-                      autoEnabled: auto, autoStrength: autoStrength, logMode: logMode)
+                      autoEnabled: false, autoStrength: autoStrength, logMode: 2)
     }
 
     func resetAdjustments() {
@@ -430,7 +430,7 @@ private struct ColorPage: View {
         .toolbar {
             ToolbarItemGroup {
                 Button {
-                    c.resetAdjustments(); c.lut = ""; c.lutIntensity = 100; c.auto = false
+                    c.resetAdjustments(); c.lut = ""; c.lutIntensity = 100
                     c.lut2 = ""; c.lut2Intensity = 100
                 } label: { Label("Сбросить всё", systemImage: "arrow.counterclockwise") }
                     .disabled(c.settings.isNeutral && c.lut.isEmpty && c.lut2.isEmpty)
@@ -445,35 +445,6 @@ private struct ColorPage: View {
 
     private var controls: some View {
         Form {
-            Section {
-                Picker("Apple Log", selection: c.$logMode) {
-                    Text("Определять автоматически").tag(0)
-                    Text("Всегда считать Apple Log").tag(1)
-                    Text("Не преобразовывать").tag(2)
-                }
-            } header: {
-                Text("Исходник — iPhone 15 Pro и новее")
-            } footer: {
-                Text(c.logMode == 2
-                     ? "Log-видео обрабатывается как есть — выбирайте, если используете свой технический LUT для Apple Log (и включите «LUT переводит log в Rec.709»)."
-                     : "Apple Log сначала переводится в Rec.709 (кривая Apple Log, гамут BT.2020 → 709 с мягким сжатием, плёночная тональная кривая), и уже на нормальной картинке работают автокоррекция, ползунки и любые LUT. Результат помечается как Rec.709, 10 бит. «Всегда» — для файлов без меток (например, после монтажа).")
-            }
-
-            Section {
-                Toggle(isOn: c.$auto) {
-                    Label("Автоматическая цветокоррекция", systemImage: "wand.and.stars")
-                }
-                if c.auto {
-                    DoubleSlider(title: "Сила", value: c.$autoStrength, range: 0...100, neutral: 85) {
-                        String(format: "%.0f%%", $0)
-                    }
-                }
-            } header: {
-                Text("Авто")
-            } footer: {
-                Text("Каждое видео анализируется по 8 кадрам: баланс белого по почти серым пикселям, уровни чёрного и белого по перцентилям, экспозиция средних тонов и насыщенность. Поправка одна на весь ролик, поэтому картинка не «мерцает». Ручные ползунки и LUT применяются поверх. У HDR-видео меняются только баланс белого и насыщенность.")
-            }
-
             Section {
                 Picker("LUT", selection: c.$lut) {
                     Text("Без LUT").tag("")

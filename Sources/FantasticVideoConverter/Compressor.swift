@@ -47,9 +47,9 @@ enum Prefs {
                       lutTo709: bool(cLUTTo709Key, false),
                       lut2Name: UserDefaults.standard.string(forKey: cLUT2Key) ?? "",
                       lut2Intensity: double(cLUT2IntensityKey, 100),
-                      autoEnabled: bool(cAutoKey, false),
+                      autoEnabled: false, // auto correction is not offered in the window
                       autoStrength: double(cAutoStrengthKey, 85),
-                      logMode: int(cLogKey, 0))
+                      logMode: 2) // log footage is processed as is (use your own log → Rec.709 LUT)
     }
 
     /// Settings from the previous app name (Fantastic Video Compressor) are carried over once.
