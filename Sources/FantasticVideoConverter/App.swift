@@ -2,8 +2,16 @@ import SwiftUI
 import AppKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    func applicationWillFinishLaunching(_ n: Notification) { Prefs.migrateFromOldName() }
-    func applicationDidFinishLaunching(_ n: Notification) { NSApp.setActivationPolicy(.regular) }
+    func applicationWillFinishLaunching(_ n: Notification) {
+        Prefs.migrateFromOldName()
+        Prefs.migrateLUTSlots()
+    }
+    func applicationDidFinishLaunching(_ n: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        // Load Apple's LUT ahead of time so the first log preview is instant.
+        let ev = Prefs.color.logExposure
+        DispatchQueue.global(qos: .utility).async { _ = LogInput.cube(ev: ev) }
+    }
 
     // Files/folders dropped on the Dock icon or opened via "Open With".
     func application(_ application: NSApplication, open urls: [URL]) {

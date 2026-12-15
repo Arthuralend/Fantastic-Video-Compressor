@@ -17,11 +17,11 @@ colour correction and a LUT.
 * **Colour & LUT** tab:
   * LUT library: add `.cube` files (3D or 1D, Adobe / DaVinci Resolve format, any `DOMAIN_MIN/MAX`) with
     *Add…* or by dropping them onto the window. They are stored in
-    `~/Library/Application Support/Fantastic Video Converter/LUTs`. Two LUT slots applied one after
-    the other (e.g. a technical conversion, then a creative look), each with its own intensity 0–100 %.
+    `~/Library/Application Support/Fantastic Video Converter/LUTs`. LUT intensity 0–100 %.
   * **Apple Log input (iPhone 15 Pro and newer)**: detected from the file's tags (or forced) and converted
-    to Rec.709 first — Apple Log curve, BT.2020 → 709 with soft gamut compression, filmic tone map — so auto
-    correction, sliders and every creative LUT work on a normal picture. Output is tagged Rec.709, 10 bit.
+    to Rec.709 first with Apple's official "Apple Log to Rec709 3DLUT v1.0" (bundled,
+    `Resources/AppleLogToRec709-v1.0.cube`), after an exposure offset in linear light (default −0.50 EV).
+    Auto correction, sliders and the LUT then work on a normal picture. Output is tagged Rec.709, 10 bit.
   * Automatic correction (per video, from 8 frames): grey-pixel white balance, percentile black / white
     levels, mid-tone exposure, an S-curve for flat pictures and saturation; constant for the whole clip, with a strength
     slider. HLG HDR gets levels and mid-tones too (highlight range kept).

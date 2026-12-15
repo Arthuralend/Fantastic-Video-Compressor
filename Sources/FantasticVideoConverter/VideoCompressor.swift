@@ -382,7 +382,7 @@ final class FrameRenderer: @unchecked Sendable {
         }
 
         let colorSpace = inputLog ? ColorGrader.rec709 : Self.colorSpace(of: src)
-        var image = inputLog ? LogInput.convert(LogInput.raw(src)) : CIImage(cvPixelBuffer: src)
+        var image = inputLog ? LogInput.convert(LogInput.raw(src), ev: grader.settings.logExposure) : CIImage(cvPixelBuffer: src)
         let sx = CGFloat(width) / image.extent.width, sy = CGFloat(height) / image.extent.height
         if abs(sx - 1) > 0.0001 || abs(sy - 1) > 0.0001 {
             if let f = CIFilter(name: "CILanczosScaleTransform") {

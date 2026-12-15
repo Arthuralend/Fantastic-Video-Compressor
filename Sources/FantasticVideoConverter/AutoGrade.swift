@@ -21,7 +21,7 @@ struct AutoGrade: Equatable, Sendable {
     static let frames = 8
 
     /// `prepare` maps a decoded frame to what the correction will act on (e.g. a log → Rec.709 LUT).
-    static func analyze(_ url: URL, logMode: Int = 0,
+    static func analyze(_ url: URL, logMode: Int = 0, logEV: Double = -0.5,
                         prepare: @escaping @Sendable (CIImage, CGColorSpace, Bool) -> (CIImage, CGColorSpace, Bool))
         async throws -> AutoGrade {
         var stats = Stats()
@@ -30,7 +30,7 @@ struct AutoGrade: Equatable, Sendable {
         for i in 0..<frames {
             try Task.checkCancellation()
             guard let src = try? await PreviewSource.decode(url, at: (Double(i) + 0.5) / Double(frames),
-                                                               maxSide: 192, logMode: logMode)
+                                                               maxSide: 192, logMode: logMode, logEV: logEV)
             else { continue }
             let (img, space, isHDR) = prepare(src.image, src.colorSpace, src.isHDR)
             hdr = isHDR

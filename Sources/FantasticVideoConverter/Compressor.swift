@@ -12,14 +12,15 @@ enum Prefs {
     static let cTemperatureKey = "colorTemperature", cTintKey = "colorTint"
     static let cLUTKey = "colorLUT", cLUTIntensityKey = "colorLUTIntensity"
     static let parallelKey = "parallelJobs"
-    static let cSaveVariantKey = "colorSaveVariant"
+    static let cSaveVariantKey = "colorSaveVariant"   // graded result saved as "name 1", "name 2" …
     static let cLUTTo709Key = "colorLUTTo709", cAutoKey = "colorAuto", cAutoStrengthKey = "colorAutoStrength"
     static let cLogKey = "colorAppleLogMode"
-    static let cLUT2Key = "colorLUT2", cLUT2IntensityKey = "colorLUT2Intensity"   // graded result saved as "name 1", "name 2" …
+    static let cLogEVKey = "colorAppleLogExposure"
+    static let cLUT2Key = "colorLUT2", cLUT2IntensityKey = "colorLUT2Intensity" // old second slot (migrated)
 
     static let allKeys = [vUseQualityKey, vQualityKey, vBitrateKey, vMaxHeightKey, aAACKey, aKbpsKey, vMetaKey,
                           outReplaceKey, cExposureKey, cContrastKey, cHighlightsKey, cShadowsKey, cSaturationKey,
-                          cVibranceKey, cTemperatureKey, cTintKey, cLUTKey, cLUTIntensityKey, cSaveVariantKey, parallelKey, cLUTTo709Key, cAutoKey, cAutoStrengthKey, cLogKey, cLUT2Key, cLUT2IntensityKey]
+                          cVibranceKey, cTemperatureKey, cTintKey, cLUTKey, cLUTIntensityKey, cSaveVariantKey, parallelKey, cLUTTo709Key, cAutoKey, cAutoStrengthKey, cLogKey, cLogEVKey]
 
     static func int(_ k: String, _ d: Int) -> Int {
         UserDefaults.standard.object(forKey: k) == nil ? d : UserDefaults.standard.integer(forKey: k)
@@ -45,11 +46,10 @@ enum Prefs {
                       lutName: UserDefaults.standard.string(forKey: cLUTKey) ?? "",
                       lutIntensity: double(cLUTIntensityKey, 100),
                       lutTo709: bool(cLUTTo709Key, false),
-                      lut2Name: UserDefaults.standard.string(forKey: cLUT2Key) ?? "",
-                      lut2Intensity: double(cLUT2IntensityKey, 100),
                       autoEnabled: bool(cAutoKey, false),
                       autoStrength: double(cAutoStrengthKey, 85),
-                      logMode: int(cLogKey, 0))
+                      logMode: int(cLogKey, 0),
+                      logExposure: double(cLogEVKey, -0.5))
     }
 
     /// Settings from the previous app name (Fantastic Video Compressor) are carried over once.
@@ -61,6 +61,24 @@ enum Prefs {
         for k in allKeys where std.object(forKey: k) == nil {
             if let v = old.object(forKey: k) { std.set(v, forKey: k) }
         }
+    }
+
+    /// Apple Log is now converted by the built-in Apple LUT: the old second LUT slot becomes the only
+    /// LUT, and an Apple Log LUT left in the first slot is removed (it would convert twice).
+    static func migrateLUTSlots() {
+        let std = UserDefaults.standard
+        guard !std.bool(forKey: "migratedLUTSlots") else { return }
+        std.set(true, forKey: "migratedLUTSlots")
+        if let second = std.string(forKey: cLUT2Key), !second.isEmpty {
+            std.set(second, forKey: cLUTKey)
+            std.set(std.object(forKey: cLUT2IntensityKey) ?? 100.0, forKey: cLUTIntensityKey)
+            std.set(false, forKey: cLUTTo709Key)
+        } else if let first = std.string(forKey: cLUTKey), first.lowercased().contains("log") {
+            std.set("", forKey: cLUTKey)
+            std.set(false, forKey: cLUTTo709Key)
+        }
+        std.removeObject(forKey: cLUT2Key)
+        std.removeObject(forKey: cLUT2IntensityKey)
     }
 
     static var video: VideoSettings {
@@ -104,7 +122,7 @@ enum Compressor {
         var grader = color.isNeutral && !logInput ? nil : try ColorGrader(color)
         if let base = grader, color.hasAuto {
             // Automatic correction is analysed for each video separately.
-            let auto = try await AutoGrade.analyze(url, logMode: color.logMode) {
+            let auto = try await AutoGrade.analyze(url, logMode: color.logMode, logEV: color.logExposure) {
                 base.analysisInput($0, space: $1, hdr: $2)
             }
             grader = try ColorGrader(color, auto: auto)
