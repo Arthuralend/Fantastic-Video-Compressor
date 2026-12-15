@@ -13,7 +13,7 @@ enum LogInput {
     static func isAppleLog(transfer: String?) -> Bool { transfer?.lowercased().contains("log") ?? false }
 
     static func active(transfer: String?, mode: Int) -> Bool {
-        mode == 1 || (mode == 0 && isAppleLog(transfer))
+        mode == 1 || (mode == 0 && isAppleLog(transfer: transfer))
     }
 
     /// Apple Log → Rec.709 conversion table (64³).
