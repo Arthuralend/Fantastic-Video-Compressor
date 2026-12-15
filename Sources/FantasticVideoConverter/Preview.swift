@@ -26,7 +26,7 @@ final class PreviewSource: @unchecked Sendable {
 
     /// Decodes the video frame at `fraction` (0…1) with AVAssetReader, exactly like the export does.
     static func decode(_ url: URL, at fraction: Double, maxSide: CGFloat = 1920,
-                       logMode: Int = 0, logEV: Double = -0.5) async throws -> PreviewSource {
+                       logMode: Int = 0) async throws -> PreviewSource {
         let asset = AVURLAsset(url: url)
         let duration = try await asset.load(.duration)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
@@ -88,7 +88,7 @@ final class PreviewSource: @unchecked Sendable {
         }
         if log {
             let raw = LogInput.raw(pb)
-            return PreviewSource(image: upright(LogInput.convert(raw, ev: logEV)), original: upright(LogInput.flat(raw)),
+            return PreviewSource(image: upright(LogInput.convert(raw)), original: upright(LogInput.flat(raw)),
                                  colorSpace: ColorGrader.rec709, duration: duration.seconds,
                                  isHDR: false, isPQ: false, isLog: true)
         }

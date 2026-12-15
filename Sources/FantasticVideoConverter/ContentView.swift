@@ -35,6 +35,7 @@ struct ContentView: View {
         .animation(.easeOut(duration: 0.15), value: targeted)
         .onAppear {
             if !color.lut.isEmpty && !luts.names.contains(color.lut) { color.lut = "" } // removed outside the app
+            if !color.lut2.isEmpty && !luts.names.contains(color.lut2) { color.lut2 = "" }
         }
     }
 
@@ -101,16 +102,19 @@ struct ColorPrefs: DynamicProperty {
     @AppStorage(Prefs.cLUTKey) var lut = ""
     @AppStorage(Prefs.cLUTIntensityKey) var lutIntensity = 100.0
     @AppStorage(Prefs.cSaveVariantKey) var saveVariant = true
+    @AppStorage(Prefs.cLUTTo709Key) var lutTo709 = false
     @AppStorage(Prefs.cAutoKey) var auto = false
     @AppStorage(Prefs.cAutoStrengthKey) var autoStrength = 85.0
-    @AppStorage(Prefs.cLogEVKey) var logExposure = -0.5
+    @AppStorage(Prefs.cLogKey) var logMode = 0
+    @AppStorage(Prefs.cLUT2Key) var lut2 = ""
+    @AppStorage(Prefs.cLUT2IntensityKey) var lut2Intensity = 100.0
 
     var settings: ColorSettings {
         ColorSettings(exposure: exposure, contrast: contrast, highlights: highlights, shadows: shadows,
                       saturation: saturation, vibrance: vibrance, temperature: temperature, tint: tint,
-                      lutName: lut, lutIntensity: lutIntensity, lutTo709: false,
-                      autoEnabled: auto, autoStrength: autoStrength, logMode: 0,
-                      logExposure: logExposure)
+                      lutName: lut, lutIntensity: lutIntensity, lutTo709: lutTo709,
+                      lut2Name: lut2, lut2Intensity: lut2Intensity,
+                      autoEnabled: auto, autoStrength: autoStrength, logMode: logMode)
     }
 
     func resetAdjustments() {
@@ -212,7 +216,7 @@ private struct QueuePage: View {
             Chip(text: vUseQ ? "HEVC · качество \(vQ)" : "HEVC · \(vBitrate) кбит/с", systemImage: "film")
             if vMaxH > 0 { Chip(text: "≤ \(vMaxH)p", systemImage: "arrow.down.right.and.arrow.up.left") }
             if !color.settings.isNeutral {
-                Chip(text: color.settings.hasLUT ? "LUT: \(color.lut)" : "Цветокоррекция",
+                Chip(text: color.settings.lutSummary.isEmpty ? "Цветокоррекция" : "LUT: \(color.settings.lutSummary)",
                      systemImage: "camera.filters", tint: .accentColor)
             }
             let variant = !color.settings.isNeutral && color.saveVariant
@@ -427,23 +431,32 @@ private struct ColorPage: View {
             ToolbarItemGroup {
                 Button {
                     c.resetAdjustments(); c.lut = ""; c.lutIntensity = 100; c.auto = false
+                    c.lut2 = ""; c.lut2Intensity = 100
                 } label: { Label("Сбросить всё", systemImage: "arrow.counterclockwise") }
-                    .disabled(c.settings.isNeutral && c.lut.isEmpty)
+                    .disabled(c.settings.isNeutral && c.lut.isEmpty && c.lut2.isEmpty)
                     .help("Сбросить коррекцию и LUT")
             }
         }
     }
 
+    private var lutConverts709: Bool {
+        !c.lut.isEmpty && (try? LUTFiles.load(c.lut))?.outputsRec709 == true
+    }
+
     private var controls: some View {
         Form {
             Section {
-                DoubleSlider(title: "Экспозиция", value: c.$logExposure, range: -2...2, step: 0.05, neutral: -0.5) {
-                    String(format: "%+.2f EV", $0)
+                Picker("Apple Log", selection: c.$logMode) {
+                    Text("Определять автоматически").tag(0)
+                    Text("Всегда считать Apple Log").tag(1)
+                    Text("Не преобразовывать").tag(2)
                 }
             } header: {
-                Text("Apple Log")
+                Text("Исходник — iPhone 15 Pro и новее")
             } footer: {
-                Text("Встроенный LUT Apple «Apple Log to Rec709 v1.0».")
+                Text(c.logMode == 2
+                     ? "Log-видео обрабатывается как есть — выбирайте, если используете свой технический LUT для Apple Log (и включите «LUT переводит log в Rec.709»)."
+                     : "Apple Log сначала переводится в Rec.709 (кривая Apple Log, гамут BT.2020 → 709 с мягким сжатием, плёночная тональная кривая), и уже на нормальной картинке работают автокоррекция, ползунки и любые LUT. Результат помечается как Rec.709, 10 бит. «Всегда» — для файлов без меток (например, после монтажа).")
             }
 
             Section {
@@ -472,6 +485,26 @@ private struct ColorPage: View {
                         String(format: "%.0f%%", $0)
                     }
                 }
+                if !c.lut.isEmpty {
+                    if lutConverts709 {
+                        Label("Переводит log в Rec.709 — файл будет помечен как Rec.709", systemImage: "arrow.right.circle")
+                            .font(.callout).foregroundStyle(.secondary)
+                    } else {
+                        Toggle("LUT переводит log в Rec.709", isOn: c.$lutTo709)
+                            .help("Включите для технических LUT (S-Log3, V-Log, Apple Log … → Rec.709): результат пометится как Rec.709")
+                    }
+                }
+                Picker("Второй LUT", selection: c.$lut2) {
+                    Text("Без второго LUT").tag("")
+                    if !luts.names.isEmpty { Divider() }
+                    ForEach(luts.names, id: \.self) { Text($0).tag($0) }
+                }
+                .help("Применяется после первого LUT — например, техническое преобразование, затем творческий образ")
+                if !c.lut2.isEmpty {
+                    DoubleSlider(title: "Интенсивность 2", value: c.$lut2Intensity, range: 0...100, neutral: 100) {
+                        String(format: "%.0f%%", $0)
+                    }
+                }
                 HStack {
                     Button { importLUTs() } label: { Label("Добавить…", systemImage: "plus") }
                     Spacer()
@@ -482,6 +515,7 @@ private struct ColorPage: View {
                     Button {
                         let name = c.lut
                         c.lut = ""
+                        if c.lut2 == name { c.lut2 = "" }
                         luts.remove(name)
                     } label: { Image(systemName: "trash") }
                         .help("Удалить выбранный LUT (в Корзину)")
@@ -494,7 +528,7 @@ private struct ColorPage: View {
             } header: {
                 Text("LUT")
             } footer: {
-                Text("3D и 1D .cube (Adobe / DaVinci Resolve). Можно перетащить файлы прямо в окно.")
+                Text("3D и 1D .cube (Adobe / DaVinci Resolve). Можно перетащить файлы прямо в окно. LUT применяются после коррекции: сначала первый, потом второй (у каждого своя интенсивность).")
             }
 
             Section {
@@ -638,10 +672,8 @@ struct PreviewPane: View {
     @State private var analyzing = false
 
     private struct RenderKey: Equatable { let settings: ColorSettings, frameID: Int, auto: AutoGrade? }
-    private struct AutoKey: Equatable {
-        let url: URL?, enabled: Bool, lut: String, to709: Bool, logMode: Int, logEV: Double
-    }
-    private struct FrameKey: Equatable { let url: URL?, position: Double, logMode: Int, logEV: Double }
+    private struct AutoKey: Equatable { let url: URL?, enabled: Bool, lut: String, to709: Bool, logMode: Int }
+    private struct FrameKey: Equatable { let url: URL?, position: Double, logMode: Int }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -654,11 +686,10 @@ struct PreviewPane: View {
             }
         }
         .background(Color(nsColor: .windowBackgroundColor))
-        .task(id: FrameKey(url: videoURL, position: position, logMode: settings.logMode,
-                           logEV: settings.logExposure)) { await loadFrame() }
+        .task(id: FrameKey(url: videoURL, position: position, logMode: settings.logMode)) { await loadFrame() }
         .task(id: AutoKey(url: videoURL, enabled: settings.autoEnabled,
                           lut: settings.hasLUT ? settings.lutName : "", to709: settings.lutTo709,
-                          logMode: settings.logMode, logEV: settings.logExposure)) { await analyze() }
+                          logMode: settings.logMode)) { await analyze() }
         .task(id: RenderKey(settings: settings, frameID: frameID, auto: autoGrade)) { await render() }
     }
 
@@ -817,10 +848,10 @@ struct PreviewPane: View {
         guard let url = videoURL else { return }
         try? await Task.sleep(nanoseconds: 120_000_000) // debounce while the slider moves
         if Task.isCancelled { return }
-        let pos = position, mode = settings.logMode, ev = settings.logExposure
+        let pos = position, mode = settings.logMode
         do {
             let src = try await Task.detached(priority: .userInitiated) {
-                try await PreviewSource.decode(url, at: pos, logMode: mode, logEV: ev)
+                try await PreviewSource.decode(url, at: pos, logMode: mode)
             }.value
             if Task.isCancelled { return }
             duration = src.duration
@@ -841,7 +872,7 @@ struct PreviewPane: View {
         let s = settings
         let result = await Task.detached(priority: .userInitiated) { () -> AutoGrade? in
             guard let base = try? ColorGrader(s) else { return nil }
-            return try? await AutoGrade.analyze(url, logMode: s.logMode, logEV: s.logExposure) { base.analysisInput($0, space: $1, hdr: $2) }
+            return try? await AutoGrade.analyze(url, logMode: s.logMode) { base.analysisInput($0, space: $1, hdr: $2) }
         }.value
         if Task.isCancelled { return }
         autoGrade = result

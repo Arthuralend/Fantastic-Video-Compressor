@@ -6,53 +6,29 @@ import AppKit
 struct CubeLUT {
     let size: Int
     let data: Data
-    /// Trilinear lookup (input 0…1 per channel).
-    func sample(_ v: SIMD3<Float>, _ table: [Float]) -> SIMD3<Float> {
-        let n = size
-        func split(_ t: Float) -> (Int, Int, Float) {
-            let f = min(max(t, 0), 1) * Float(n - 1)
-            let i0 = min(Int(f), n - 1)
-            return (i0, min(i0 + 1, n - 1), f - Float(i0))
-        }
-        let (r0, r1, fr) = split(v.x), (g0, g1, fg) = split(v.y), (b0, b1, fb) = split(v.z)
-        func at(_ r: Int, _ g: Int, _ b: Int) -> SIMD3<Float> {
-            let o = (r + g * n + b * n * n) * 4
-            return SIMD3(table[o], table[o + 1], table[o + 2])
-        }
-        let c00 = at(r0, g0, b0) * (1 - fr) + at(r1, g0, b0) * fr
-        let c10 = at(r0, g1, b0) * (1 - fr) + at(r1, g1, b0) * fr
-        let c01 = at(r0, g0, b1) * (1 - fr) + at(r1, g0, b1) * fr
-        let c11 = at(r0, g1, b1) * (1 - fr) + at(r1, g1, b1) * fr
-        let c0 = c00 * (1 - fg) + c10 * fg
-        let c1 = c01 * (1 - fg) + c11 * fg
-        return c0 * (1 - fb) + c1 * fb
-    }
-
-    var floats: [Float] { data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) } }
-
     /// Marked in the file with a "# FVC_OUTPUT REC709" comment: converts log footage to Rec.709.
     var outputsRec709 = false
 
     static let maxSize = 64
 
-    static func load(_ url: URL, limit: Int = maxSize) throws -> CubeLUT {
+    static func load(_ url: URL) throws -> CubeLUT {
         let text: String
         if let utf8 = try? String(contentsOf: url, encoding: .utf8) {
             text = utf8
         } else {
             text = try String(contentsOf: url, encoding: .isoLatin1)
         }
-        return try parse(text, limit: limit)
+        return try parse(text)
     }
 
     /// Parses an Adobe / Resolve `.cube` file (3D or 1D, any DOMAIN_MIN / DOMAIN_MAX).
-    static func parse(_ text: String, limit: Int = maxSize) throws -> CubeLUT {
-        var lut = try parseTable(text, limit: limit)
+    static func parse(_ text: String) throws -> CubeLUT {
+        var lut = try parseTable(text)
         lut.outputsRec709 = text.range(of: "FVC_OUTPUT REC709", options: .caseInsensitive) != nil
         return lut
     }
 
-    private static func parseTable(_ text: String, limit: Int) throws -> CubeLUT {
+    private static func parseTable(_ text: String) throws -> CubeLUT {
         var size3 = 0, size1 = 0
         var dMin: [Float] = [0, 0, 0], dMax: [Float] = [1, 1, 1]
         var values: [Float] = []
@@ -83,10 +59,10 @@ struct CubeLUT {
                 throw CompressError(message: "LUT: не хватает данных для размера \(size3)")
             }
             let isUnitDomain = dMin == [0, 0, 0] && dMax == [1, 1, 1]
-            if isUnitDomain && size3 <= limit {
+            if isUnitDomain && size3 <= maxSize {
                 return CubeLUT(size: size3, data: rgba(values, count: size3 * size3 * size3))
             }
-            let n = min(size3, limit)
+            let n = min(size3, maxSize)
             return resample(n: n, dMin: dMin, dMax: dMax) { x, y, z in
                 trilinear(values, size: size3, x, y, z)
             }
