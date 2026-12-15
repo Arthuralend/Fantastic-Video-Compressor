@@ -123,10 +123,11 @@ struct ColorGrader {
     /// LUT reading values encoded in `from` and producing values encoded in `to` (e.g. log → Rec.709).
     private func convert(_ img: CIImage, _ lut: CubeLUT, from: CGColorSpace, to: CGColorSpace) -> CIImage {
         guard let f = CIFilter(name: "CIColorCube") else { return img }
-        f.setValue(img.convertingWorkingSpaceToColorSpace(from), forKey: kCIInputImageKey)
+        guard let encoded = img.matchedFromWorkingSpace(to: from) else { return img }
+        f.setValue(encoded, forKey: kCIInputImageKey)
         f.setValue(lut.size, forKey: "inputCubeDimension")
         f.setValue(lut.data, forKey: "inputCubeData")
-        return f.outputImage?.convertingColorSpaceToWorkingSpace(to) ?? img
+        return f.outputImage?.matchedToWorkingSpace(from: to) ?? img
     }
 
     private func mixLUT(original: CIImage, graded: CIImage) -> CIImage {
