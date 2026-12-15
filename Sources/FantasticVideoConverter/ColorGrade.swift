@@ -1,7 +1,7 @@
 import Foundation
 import CoreImage
 
-/// Basic colour correction + LUT. Slider values are "UI units" (0 = no change).
+/// Basic colour correction + LUT + automatic correction. Slider values are "UI units" (0 = no change).
 struct ColorSettings: Equatable {
     var exposure = 0.0      // EV, -2…2
     var contrast = 0.0      // -100…100
@@ -13,38 +13,78 @@ struct ColorSettings: Equatable {
     var tint = 0.0          // -100…100 (green ↔ magenta)
     var lutName = ""        // name in the LUT library, "" = none
     var lutIntensity = 100.0 // 0…100 %
+    var lutTo709 = false    // the LUT converts log footage to Rec.709 (output is tagged Rec.709)
+    var autoEnabled = false // automatic per-video correction
+    var autoStrength = 70.0 // 0…100 %
 
     var hasLUT: Bool { !lutName.isEmpty && lutIntensity > 0 }
+    var hasAuto: Bool { autoEnabled && autoStrength > 0 }
     var hasAdjustments: Bool {
         exposure != 0 || contrast != 0 || highlights != 0 || shadows != 0
             || saturation != 0 || vibrance != 0 || temperature != 0 || tint != 0
     }
-    var isNeutral: Bool { !hasLUT && !hasAdjustments }
+    var isNeutral: Bool { !hasLUT && !hasAdjustments && !hasAuto }
 }
 
-/// Applies `ColorSettings` to Core Image frames. Order: basic correction first (as on log footage
-/// before a conversion LUT), then the LUT mixed with the corrected image by its intensity.
+/// Applies `ColorSettings` to Core Image frames.
+/// Creative LUT:     auto → basic correction → LUT (all in the video's colour space).
+/// Log → Rec.709 LUT: LUT → auto → basic correction (auto analyses the converted picture).
 struct ColorGrader {
     let settings: ColorSettings
     private let lut: CubeLUT?
+    private let auto: CubeLUT?
 
-    init(_ settings: ColorSettings) throws {
+    static let rec709 = CGColorSpace(name: CGColorSpace.itur_709) ?? CGColorSpaceCreateDeviceRGB()
+
+    init(_ settings: ColorSettings, auto: AutoGrade? = nil) throws {
         self.settings = settings
         lut = settings.hasLUT ? try LUTFiles.load(settings.lutName) : nil
+        self.auto = settings.hasAuto ? auto?.cube(strength: Float(settings.autoStrength / 100)) : nil
     }
 
-    /// `lutSpace`: the colour space the LUT expects its input in (the video's own space, e.g. Rec.709).
-    func apply(_ input: CIImage, lutSpace: CGColorSpace) -> CIImage {
+    /// The LUT turns the picture into Rec.709: the output must be tagged Rec.709.
+    var outputsRec709: Bool { lut != nil && (settings.lutTo709 || lut?.outputsRec709 == true) }
+
+    func outputSpace(for source: CGColorSpace) -> CGColorSpace { outputsRec709 ? Self.rec709 : source }
+
+    /// The picture the automatic analysis should look at, its colour space and whether it is HDR.
+    func analysisInput(_ img: CIImage, space: CGColorSpace, hdr: Bool) -> (CIImage, CGColorSpace, Bool) {
+        guard outputsRec709, let lut else { return (img, space, hdr) }
+        return (convert(img, lut, from: space, to: Self.rec709), Self.rec709, false)
+    }
+
+    func apply(_ input: CIImage, sourceSpace: CGColorSpace) -> CIImage {
+        var img = input
+        if outputsRec709, let lut {
+            img = mixLUT(original: img, graded: convert(img, lut, from: sourceSpace, to: Self.rec709))
+            img = applyAuto(img, space: Self.rec709)
+            img = applyBasic(img)
+        } else {
+            img = applyAuto(img, space: sourceSpace)
+            img = applyBasic(img)
+            if let lut {
+                img = mixLUT(original: img, graded: cube(img, lut, space: sourceSpace))
+            }
+        }
+        return img.cropped(to: input.extent)
+    }
+
+    // MARK: - Stages
+
+    private func applyAuto(_ img: CIImage, space: CGColorSpace) -> CIImage {
+        guard let auto else { return img }
+        return cube(img, auto, space: space)
+    }
+
+    private func applyBasic(_ input: CIImage) -> CIImage {
         let s = settings
         var img = input
-
         func run(_ name: String, _ params: [String: Any]) {
             guard let f = CIFilter(name: name) else { return }
             f.setValue(img, forKey: kCIInputImageKey)
             for (k, v) in params { f.setValue(v, forKey: k) }
             if let out = f.outputImage { img = out }
         }
-
         if s.exposure != 0 { run("CIExposureAdjust", [kCIInputEVKey: s.exposure]) }
         if s.temperature != 0 || s.tint != 0 {
             run("CITemperatureAndTint", [
@@ -67,21 +107,33 @@ struct ColorGrader {
             ])
         }
         if s.vibrance != 0 { run("CIVibrance", ["inputAmount": s.vibrance / 100]) }
+        return img
+    }
 
-        if let lut, s.hasLUT {
-            let before = img
-            run("CIColorCubeWithColorSpace", [
-                "inputCubeDimension": lut.size,
-                "inputCubeData": lut.data,
-                "inputColorSpace": lutSpace,
-            ])
-            if s.lutIntensity < 100, let mix = CIFilter(name: "CIMix") {
-                mix.setValue(img, forKey: kCIInputImageKey)
-                mix.setValue(before, forKey: kCIInputBackgroundImageKey)
-                mix.setValue(s.lutIntensity / 100, forKey: "inputAmount")
-                if let out = mix.outputImage { img = out }
-            }
-        }
-        return img.cropped(to: input.extent)
+    /// LUT applied to the encoded values of `space` (input and output in the same space).
+    private func cube(_ img: CIImage, _ lut: CubeLUT, space: CGColorSpace) -> CIImage {
+        guard let f = CIFilter(name: "CIColorCubeWithColorSpace") else { return img }
+        f.setValue(img, forKey: kCIInputImageKey)
+        f.setValue(lut.size, forKey: "inputCubeDimension")
+        f.setValue(lut.data, forKey: "inputCubeData")
+        f.setValue(space, forKey: "inputColorSpace")
+        return f.outputImage ?? img
+    }
+
+    /// LUT reading values encoded in `from` and producing values encoded in `to` (e.g. log → Rec.709).
+    private func convert(_ img: CIImage, _ lut: CubeLUT, from: CGColorSpace, to: CGColorSpace) -> CIImage {
+        guard let f = CIFilter(name: "CIColorCube") else { return img }
+        f.setValue(img.convertingWorkingSpaceToColorSpace(from), forKey: kCIInputImageKey)
+        f.setValue(lut.size, forKey: "inputCubeDimension")
+        f.setValue(lut.data, forKey: "inputCubeData")
+        return f.outputImage?.convertingColorSpaceToWorkingSpace(to) ?? img
+    }
+
+    private func mixLUT(original: CIImage, graded: CIImage) -> CIImage {
+        guard settings.lutIntensity < 100, let mix = CIFilter(name: "CIMix") else { return graded }
+        mix.setValue(graded, forKey: kCIInputImageKey)
+        mix.setValue(original, forKey: kCIInputBackgroundImageKey)
+        mix.setValue(settings.lutIntensity / 100, forKey: "inputAmount")
+        return mix.outputImage ?? graded
     }
 }

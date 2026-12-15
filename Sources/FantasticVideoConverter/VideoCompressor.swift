@@ -17,6 +17,12 @@ struct VideoSettings {
 /// H.265 (HEVC) transcoding via AVFoundation / VideoToolbox (hardware encoder on Apple Silicon).
 enum VideoCompressor {
 
+    /// BT.2020 or log footage (e.g. Apple Log): decoded and encoded in 10 bit to avoid banding.
+    static func isWideOrLog(primaries: String?, transfer: String?) -> Bool {
+        primaries == (kCMFormatDescriptionColorPrimaries_ITU_R_2020 as String)
+            || (transfer?.lowercased().contains("log") ?? false)
+    }
+
     static func compress(src: URL, dst: URL, settings: VideoSettings, grader: ColorGrader? = nil,
                          progress: @escaping @Sendable (Double) -> Void) async throws {
         do {
@@ -63,6 +69,7 @@ enum VideoCompressor {
         }
         let hdr = transfer == (kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String)
             || transfer == (kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ as String)
+        let tenBit = hdr || isWideOrLog(primaries: primaries, transfer: transfer)
 
         // Output size (encoded orientation; rotation is kept via the track transform).
         var width = Int(natural.width), height = Int(natural.height)
@@ -80,7 +87,7 @@ enum VideoCompressor {
 
         // Reader
         let reader = try AVAssetReader(asset: asset)
-        let pixelFormat = hdr ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+        let pixelFormat = tenBit ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
                               : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         let vOut = AVAssetReaderTrackOutput(track: vTrack, outputSettings: [
             kCVPixelBufferPixelFormatTypeKey as String: pixelFormat,
@@ -102,7 +109,7 @@ enum VideoCompressor {
             comp[AVVideoAverageBitRateKey] = s.bitrateKbps * 1000
         }
         comp[kVTCompressionPropertyKey_ProfileLevel as String] =
-            (hdr ? kVTProfileLevel_HEVC_Main10_AutoLevel : kVTProfileLevel_HEVC_Main_AutoLevel) as String
+            (tenBit ? kVTProfileLevel_HEVC_Main10_AutoLevel : kVTProfileLevel_HEVC_Main_AutoLevel) as String
 
         var vSettings: [String: Any] = [
             AVVideoCodecKey: AVVideoCodecType.hevc,
@@ -118,7 +125,12 @@ enum VideoCompressor {
             transfer = transfer ?? (AVVideoTransferFunction_ITU_R_709_2 as String)
             matrix = matrix ?? (AVVideoYCbCrMatrix_ITU_R_709_2 as String)
         }
-        if let p = primaries, let t = transfer, let m = matrix {
+        // A log → Rec.709 LUT changes the colour space: the file is tagged Rec.709.
+        let to709 = grader?.outputsRec709 ?? false
+        let outTags: (String?, String?, String?) = to709
+            ? (AVVideoColorPrimaries_ITU_R_709_2, AVVideoTransferFunction_ITU_R_709_2, AVVideoYCbCrMatrix_ITU_R_709_2)
+            : (primaries, transfer, matrix)
+        if let p = outTags.0, let t = outTags.1, let m = outTags.2 {
             vSettings[AVVideoColorPropertiesKey] = [
                 AVVideoColorPrimariesKey: p,
                 AVVideoTransferFunctionKey: t,
@@ -143,6 +155,7 @@ enum VideoCompressor {
             ])
             let renderer = FrameRenderer(grader: grader, width: width, height: height,
                                          primaries: primaries, transfer: transfer, matrix: matrix)
+            renderer.outputRec709 = to709
             appendVideo = { sample in
                 do {
                     guard let pool = adaptor.pixelBufferPool else {
@@ -328,6 +341,7 @@ final class FrameRenderer: @unchecked Sendable {
     private let grader: ColorGrader
     private let width: Int, height: Int
     private let attachments: [CFString: CFString]
+    var outputRec709 = false
     private let context = CIContext(options: [.workingFormat: CIFormat.RGBAh, .cacheIntermediates: false])
 
     init(grader: ColorGrader, width: Int, height: Int, primaries: String?, transfer: String?, matrix: String?) {
@@ -349,6 +363,11 @@ final class FrameRenderer: @unchecked Sendable {
         CVPixelBufferPoolCreatePixelBuffer(nil, pool, &out)
         guard let dst = out else { throw CompressError(message: "Не удалось создать кадр") }
         CVBufferPropagateAttachments(src, dst)
+        if outputRec709 {
+            CVBufferSetAttachment(dst, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
+            CVBufferSetAttachment(dst, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, .shouldPropagate)
+            CVBufferSetAttachment(dst, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
+        }
 
         let colorSpace = Self.colorSpace(of: src)
         var image = CIImage(cvPixelBuffer: src)
@@ -363,9 +382,9 @@ final class FrameRenderer: @unchecked Sendable {
             image = image.transformed(by: CGAffineTransform(translationX: -image.extent.origin.x,
                                                             y: -image.extent.origin.y))
         }
-        let graded = grader.apply(image, lutSpace: colorSpace)
+        let graded = grader.apply(image, sourceSpace: colorSpace)
         context.render(graded, to: dst, bounds: CGRect(x: 0, y: 0, width: width, height: height),
-                       colorSpace: colorSpace)
+                       colorSpace: grader.outputSpace(for: colorSpace))
         return dst
     }
 

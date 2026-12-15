@@ -101,11 +101,15 @@ struct ColorPrefs: DynamicProperty {
     @AppStorage(Prefs.cLUTKey) var lut = ""
     @AppStorage(Prefs.cLUTIntensityKey) var lutIntensity = 100.0
     @AppStorage(Prefs.cSaveVariantKey) var saveVariant = true
+    @AppStorage(Prefs.cLUTTo709Key) var lutTo709 = false
+    @AppStorage(Prefs.cAutoKey) var auto = false
+    @AppStorage(Prefs.cAutoStrengthKey) var autoStrength = 70.0
 
     var settings: ColorSettings {
         ColorSettings(exposure: exposure, contrast: contrast, highlights: highlights, shadows: shadows,
                       saturation: saturation, vibrance: vibrance, temperature: temperature, tint: tint,
-                      lutName: lut, lutIntensity: lutIntensity)
+                      lutName: lut, lutIntensity: lutIntensity, lutTo709: lutTo709,
+                      autoEnabled: auto, autoStrength: autoStrength)
     }
 
     func resetAdjustments() {
@@ -421,7 +425,7 @@ private struct ColorPage: View {
         .toolbar {
             ToolbarItemGroup {
                 Button {
-                    c.resetAdjustments(); c.lut = ""; c.lutIntensity = 100
+                    c.resetAdjustments(); c.lut = ""; c.lutIntensity = 100; c.auto = false
                 } label: { Label("Сбросить всё", systemImage: "arrow.counterclockwise") }
                     .disabled(c.settings.isNeutral && c.lut.isEmpty)
                     .help("Сбросить коррекцию и LUT")
@@ -429,8 +433,27 @@ private struct ColorPage: View {
         }
     }
 
+    private var lutConverts709: Bool {
+        !c.lut.isEmpty && (try? LUTFiles.load(c.lut))?.outputsRec709 == true
+    }
+
     private var controls: some View {
         Form {
+            Section {
+                Toggle(isOn: c.$auto) {
+                    Label("Автоматическая цветокоррекция", systemImage: "wand.and.stars")
+                }
+                if c.auto {
+                    DoubleSlider(title: "Сила", value: c.$autoStrength, range: 0...100, neutral: 70) {
+                        String(format: "%.0f%%", $0)
+                    }
+                }
+            } header: {
+                Text("Авто")
+            } footer: {
+                Text("Каждое видео анализируется по 8 кадрам: баланс белого по почти серым пикселям, уровни чёрного и белого по перцентилям, экспозиция средних тонов и насыщенность. Поправка одна на весь ролик, поэтому картинка не «мерцает». Ручные ползунки и LUT применяются поверх. У HDR-видео меняются только баланс белого и насыщенность.")
+            }
+
             Section {
                 Picker("LUT", selection: c.$lut) {
                     Text("Без LUT").tag("")
@@ -442,9 +465,20 @@ private struct ColorPage: View {
                         String(format: "%.0f%%", $0)
                     }
                 }
+                if !c.lut.isEmpty {
+                    if lutConverts709 {
+                        Label("Переводит log в Rec.709 — файл будет помечен как Rec.709", systemImage: "arrow.right.circle")
+                            .font(.callout).foregroundStyle(.secondary)
+                    } else {
+                        Toggle("LUT переводит log в Rec.709", isOn: c.$lutTo709)
+                            .help("Включите для технических LUT (S-Log3, V-Log, Apple Log … → Rec.709): результат пометится как Rec.709")
+                    }
+                }
                 HStack {
                     Button { importLUTs() } label: { Label("Добавить…", systemImage: "plus") }
                     Spacer()
+                    Button { luts.restoreBuiltins() } label: { Image(systemName: "sparkles") }
+                        .help("Восстановить встроенные LUT")
                     Button { luts.revealFolder() } label: { Image(systemName: "folder") }
                         .help("Открыть папку с LUT")
                     Button {
@@ -602,8 +636,11 @@ struct PreviewPane: View {
     @State private var split = 0.5
     @State private var error: String?
     @State private var dropTargeted = false
+    @State private var autoGrade: AutoGrade?
+    @State private var analyzing = false
 
-    private struct RenderKey: Equatable { let settings: ColorSettings, frameID: Int }
+    private struct RenderKey: Equatable { let settings: ColorSettings, frameID: Int, auto: AutoGrade? }
+    private struct AutoKey: Equatable { let url: URL?, enabled: Bool, lut: String, to709: Bool }
     private struct FrameKey: Equatable { let url: URL?, position: Double }
 
     var body: some View {
@@ -618,7 +655,9 @@ struct PreviewPane: View {
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .task(id: FrameKey(url: videoURL, position: position)) { await loadFrame() }
-        .task(id: RenderKey(settings: settings, frameID: frameID)) { await render() }
+        .task(id: AutoKey(url: videoURL, enabled: settings.autoEnabled,
+                          lut: settings.hasLUT ? settings.lutName : "", to709: settings.lutTo709)) { await analyze() }
+        .task(id: RenderKey(settings: settings, frameID: frameID, auto: autoGrade)) { await render() }
     }
 
     private var topBar: some View {
@@ -637,6 +676,12 @@ struct PreviewPane: View {
             .menuStyle(.borderlessButton)
             .fixedSize()
             Spacer()
+            if analyzing {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("Анализ…").font(.caption).foregroundStyle(.secondary)
+                }
+            }
             Picker("", selection: $mode) {
                 Text("После").tag(Mode.after)
                 Text("До").tag(Mode.before)
@@ -776,12 +821,27 @@ struct PreviewPane: View {
         }
     }
 
+    /// Automatic correction for the preview video (the export analyses every file the same way).
+    private func analyze() async {
+        guard settings.autoEnabled, let url = videoURL else { autoGrade = nil; analyzing = false; return }
+        analyzing = true
+        let s = settings
+        let result = await Task.detached(priority: .userInitiated) { () -> AutoGrade? in
+            guard let base = try? ColorGrader(s) else { return nil }
+            return try? await AutoGrade.analyze(url) { base.analysisInput($0, space: $1, hdr: $2) }
+        }.value
+        if Task.isCancelled { return }
+        autoGrade = result
+        analyzing = false
+    }
+
     /// Before and after are produced together from the same decoded frame and shown at once.
     private func render() async {
         guard let src = source else { return }
+        let auto = autoGrade
         let s = settings
         let result = await Task.detached(priority: .userInitiated) {
-            Result { try src.render(s) }
+            Result { try src.render(s, auto: auto) }
         }.value
         if Task.isCancelled { return }
         switch result {

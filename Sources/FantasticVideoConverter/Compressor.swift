@@ -1,4 +1,5 @@
 import Foundation
+import CoreImage
 
 enum Prefs {
     // Defaults follow HandBrake's "H.265 Apple VideoToolbox" presets: constant quality ~65, AAC 160 kbps.
@@ -11,11 +12,12 @@ enum Prefs {
     static let cTemperatureKey = "colorTemperature", cTintKey = "colorTint"
     static let cLUTKey = "colorLUT", cLUTIntensityKey = "colorLUTIntensity"
     static let parallelKey = "parallelJobs"
-    static let cSaveVariantKey = "colorSaveVariant"   // graded result saved as "name 1", "name 2" …
+    static let cSaveVariantKey = "colorSaveVariant"
+    static let cLUTTo709Key = "colorLUTTo709", cAutoKey = "colorAuto", cAutoStrengthKey = "colorAutoStrength"   // graded result saved as "name 1", "name 2" …
 
     static let allKeys = [vUseQualityKey, vQualityKey, vBitrateKey, vMaxHeightKey, aAACKey, aKbpsKey, vMetaKey,
                           outReplaceKey, cExposureKey, cContrastKey, cHighlightsKey, cShadowsKey, cSaturationKey,
-                          cVibranceKey, cTemperatureKey, cTintKey, cLUTKey, cLUTIntensityKey, cSaveVariantKey, parallelKey]
+                          cVibranceKey, cTemperatureKey, cTintKey, cLUTKey, cLUTIntensityKey, cSaveVariantKey, parallelKey, cLUTTo709Key, cAutoKey, cAutoStrengthKey]
 
     static func int(_ k: String, _ d: Int) -> Int {
         UserDefaults.standard.object(forKey: k) == nil ? d : UserDefaults.standard.integer(forKey: k)
@@ -39,7 +41,10 @@ enum Prefs {
                       saturation: double(cSaturationKey, 0), vibrance: double(cVibranceKey, 0),
                       temperature: double(cTemperatureKey, 0), tint: double(cTintKey, 0),
                       lutName: UserDefaults.standard.string(forKey: cLUTKey) ?? "",
-                      lutIntensity: double(cLUTIntensityKey, 100))
+                      lutIntensity: double(cLUTIntensityKey, 100),
+                      lutTo709: bool(cLUTTo709Key, false),
+                      autoEnabled: bool(cAutoKey, false),
+                      autoStrength: double(cAutoStrengthKey, 70))
     }
 
     /// Settings from the previous app name (Fantastic Video Compressor) are carried over once.
@@ -89,7 +94,12 @@ enum Compressor {
         let attrs = try fm.attributesOfItem(atPath: url.path)
         let before = (attrs[.size] as? Int) ?? 0
         let color = Prefs.color
-        let grader = color.isNeutral ? nil : try ColorGrader(color)
+        var grader = color.isNeutral ? nil : try ColorGrader(color)
+        if let base = grader, color.hasAuto {
+            // Automatic correction is analysed for each video separately.
+            let auto = try await AutoGrade.analyze(url) { base.analysisInput($0, space: $1, hdr: $2) }
+            grader = try ColorGrader(color, auto: auto)
+        }
         // Graded variants can be kept next to the original as "name 1", "name 2" … instead of replacing it.
         let variant = grader != nil && Prefs.bool(Prefs.cSaveVariantKey, true)
         let replace = Prefs.replaceOriginal && !variant

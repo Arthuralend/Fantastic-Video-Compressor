@@ -6,6 +6,8 @@ import AppKit
 struct CubeLUT {
     let size: Int
     let data: Data
+    /// Marked in the file with a "# FVC_OUTPUT REC709" comment: converts log footage to Rec.709.
+    var outputsRec709 = false
 
     static let maxSize = 64
 
@@ -21,6 +23,12 @@ struct CubeLUT {
 
     /// Parses an Adobe / Resolve `.cube` file (3D or 1D, any DOMAIN_MIN / DOMAIN_MAX).
     static func parse(_ text: String) throws -> CubeLUT {
+        var lut = try parseTable(text)
+        lut.outputsRec709 = text.range(of: "FVC_OUTPUT REC709", options: .caseInsensitive) != nil
+        return lut
+    }
+
+    private static func parseTable(_ text: String) throws -> CubeLUT {
         var size3 = 0, size1 = 0
         var dMin: [Float] = [0, 0, 0], dMax: [Float] = [1, 1, 1]
         var values: [Float] = []
@@ -176,6 +184,22 @@ final class LUTStore: ObservableObject {
     static let shared = LUTStore()
     @Published private(set) var names: [String] = LUTFiles.names()
     @Published var message: String?
+
+    init() {
+        // Built-in looks are written once (removed ones stay removed until "Restore").
+        if UserDefaults.standard.integer(forKey: BuiltinLUTs.versionKey) < BuiltinLUTs.version {
+            BuiltinLUTs.install(overwrite: false)
+            UserDefaults.standard.set(BuiltinLUTs.version, forKey: BuiltinLUTs.versionKey)
+            names = LUTFiles.names()
+        }
+    }
+
+    /// Writes the built-in looks again (restores removed or changed ones).
+    func restoreBuiltins() {
+        BuiltinLUTs.install(overwrite: true)
+        reload()
+        message = "Встроенные LUT восстановлены"
+    }
 
     func reload() { names = LUTFiles.names() }
 
